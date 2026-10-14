@@ -1,0 +1,82 @@
+"""SQLite connection, schema creation, transactions and backup."""
+from __future__ import annotations
+
+import logging
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+from stockpot.data.schema import SCHEMA_SQL, SCHEMA_VERSION
+from stockpot.errors import DatabaseError
+
+log = logging.getLogger("stockpot")
+
+
+class Database:
+    """Owns the single sqlite3 connection."""
+
+    def __init__(self, path: str = ":memory:") -> None:
+        self.path = path
+        self.conn: sqlite3.Connection | None = None
+
+    def initialize(self) -> None:
+        """Open the database, creating the file and schema if needed."""
+        try:
+            if self.path != ":memory:":
+                Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+            self.conn = sqlite3.connect(self.path)
+            self.conn.row_factory = sqlite3.Row
+            self.conn.isolation_level = None  # explicit transaction control
+            self.conn.execute("PRAGMA foreign_keys = ON")
+            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                self.conn.executescript(SCHEMA_SQL)
+                self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except (sqlite3.Error, OSError) as exc:
+            log.exception("initialize failed")
+            raise DatabaseError(
+                "The database could not be opened or saved."
+            ) from exc
+
+    @property
+    def connection(self) -> sqlite3.Connection:
+        """Return the open connection."""
+        if self.conn is None:
+            raise DatabaseError("Database is not initialized.")
+        return self.conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Commit on success; roll back on any exception."""
+        conn = self.connection
+        if conn.in_transaction:  # nested: join the outer transaction
+            yield conn
+            return
+        conn.execute("BEGIN")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        else:
+            conn.execute("COMMIT")
+
+    def backup(self, dest_path: str) -> None:
+        """Copy the live database using SQLite's online backup API."""
+        try:
+            Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
+            dest = sqlite3.connect(dest_path)
+            try:
+                self.connection.backup(dest)
+            finally:
+                dest.close()
+        except (sqlite3.Error, OSError) as exc:
+            log.exception("backup failed")
+            raise DatabaseError("The backup could not be written.") from exc
+
+    def close(self) -> None:
+        """Close the connection."""
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None

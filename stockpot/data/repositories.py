@@ -1,0 +1,413 @@
+"""Repositories: all SQL lives here. Every query uses ? placeholders."""
+from __future__ import annotations
+
+import sqlite3
+from typing import Optional
+
+from stockpot.data.database import Database
+from stockpot.errors import NotFoundError, ValidationError
+from stockpot.models import (
+    Category,
+    Ingredient,
+    MonthlyBudget,
+    StockTransaction,
+    Supplier,
+)
+
+_ING_SELECT = """
+    SELECT i.*, c.name AS category_name, COALESCE(s.name, '') AS supplier_name
+    FROM ingredient i
+    JOIN category c ON c.category_id = i.category_id
+    LEFT JOIN supplier s ON s.supplier_id = i.supplier_id
+"""
+
+
+def _ing(row: sqlite3.Row) -> Ingredient:
+    return Ingredient(
+        ingredient_id=row["ingredient_id"],
+        name=row["name"],
+        category_id=row["category_id"],
+        supplier_id=row["supplier_id"],
+        unit=row["unit"],
+        quantity_on_hand=row["quantity_on_hand"],
+        reorder_level=row["reorder_level"],
+        par_level=row["par_level"],
+        unit_cost_cents=row["unit_cost_cents"],
+        is_active=bool(row["is_active"]),
+        created_at=row["created_at"],
+        category_name=row["category_name"],
+        supplier_name=row["supplier_name"],
+    )
+
+
+def _unique(exc: sqlite3.IntegrityError, label: str, name: str) -> ValidationError:
+    if "UNIQUE" in str(exc):
+        return ValidationError(f"A {label} named '{name}' already exists.")
+    return ValidationError(f"{label.capitalize()} could not be saved: {exc}")
+
+
+class CategoryRepository:
+    """Table: category."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def list(self) -> list[Category]:
+        """Return all categories by name."""
+        rows = self.db.connection.execute(
+            "SELECT * FROM category ORDER BY name"
+        ).fetchall()
+        return [Category(r["category_id"], r["name"]) for r in rows]
+
+    def get(self, category_id: int) -> Category:
+        """Return one category or raise NotFoundError."""
+        r = self.db.connection.execute(
+            "SELECT * FROM category WHERE category_id = ?", (category_id,)
+        ).fetchone()
+        if r is None:
+            raise NotFoundError("Category not found.")
+        return Category(r["category_id"], r["name"])
+
+    def add(self, name: str) -> int:
+        """Insert a category."""
+        try:
+            with self.db.transaction() as c:
+                return c.execute(
+                    "INSERT INTO category (name) VALUES (?)", (name,)
+                ).lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "category", name) from exc
+
+    def rename(self, category_id: int, name: str) -> None:
+        """Rename a category."""
+        try:
+            with self.db.transaction() as c:
+                c.execute(
+                    "UPDATE category SET name = ? WHERE category_id = ?",
+                    (name, category_id),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "category", name) from exc
+
+    def in_use(self, category_id: int) -> bool:
+        """True if any ingredient uses the category."""
+        return (
+            self.db.connection.execute(
+                "SELECT 1 FROM ingredient WHERE category_id = ? LIMIT 1",
+                (category_id,),
+            ).fetchone()
+            is not None
+        )
+
+    def delete(self, category_id: int) -> None:
+        """Delete a category."""
+        with self.db.transaction() as c:
+            c.execute("DELETE FROM category WHERE category_id = ?", (category_id,))
+
+
+class SupplierRepository:
+    """Table: supplier."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _s(r: sqlite3.Row) -> Supplier:
+        return Supplier(
+            r["supplier_id"], r["name"], r["phone"], r["email"], r["notes"]
+        )
+
+    def list(self) -> list[Supplier]:
+        """Return all suppliers by name."""
+        rows = self.db.connection.execute(
+            "SELECT * FROM supplier ORDER BY name"
+        ).fetchall()
+        return [self._s(r) for r in rows]
+
+    def get(self, supplier_id: int) -> Supplier:
+        """Return one supplier or raise NotFoundError."""
+        r = self.db.connection.execute(
+            "SELECT * FROM supplier WHERE supplier_id = ?", (supplier_id,)
+        ).fetchone()
+        if r is None:
+            raise NotFoundError("Supplier not found.")
+        return self._s(r)
+
+    def add(self, s: Supplier) -> int:
+        """Insert a supplier."""
+        try:
+            with self.db.transaction() as c:
+                return c.execute(
+                    "INSERT INTO supplier (name, phone, email, notes) "
+                    "VALUES (?, ?, ?, ?)",
+                    (s.name, s.phone, s.email, s.notes),
+                ).lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "supplier", s.name) from exc
+
+    def update(self, s: Supplier) -> None:
+        """Update a supplier."""
+        try:
+            with self.db.transaction() as c:
+                c.execute(
+                    "UPDATE supplier SET name=?, phone=?, email=?, notes=? "
+                    "WHERE supplier_id=?",
+                    (s.name, s.phone, s.email, s.notes, s.supplier_id),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "supplier", s.name) from exc
+
+    def in_use(self, supplier_id: int) -> bool:
+        """True if any ingredient uses the supplier."""
+        return (
+            self.db.connection.execute(
+                "SELECT 1 FROM ingredient WHERE supplier_id = ? LIMIT 1",
+                (supplier_id,),
+            ).fetchone()
+            is not None
+        )
+
+    def delete(self, supplier_id: int) -> None:
+        """Delete a supplier."""
+        with self.db.transaction() as c:
+            c.execute("DELETE FROM supplier WHERE supplier_id = ?", (supplier_id,))
+
+
+class IngredientRepository:
+    """Table: ingredient."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def get(self, ingredient_id: int) -> Ingredient:
+        """Return one ingredient or raise NotFoundError."""
+        r = self.db.connection.execute(
+            _ING_SELECT + " WHERE i.ingredient_id = ?", (ingredient_id,)
+        ).fetchone()
+        if r is None:
+            raise NotFoundError("Ingredient not found.")
+        return _ing(r)
+
+    def list(
+        self,
+        search: str = "",
+        category_id: Optional[int] = None,
+        include_inactive: bool = False,
+    ) -> list[Ingredient]:
+        """Return ingredients matching the filters, sorted by name."""
+        sql = _ING_SELECT + " WHERE 1=1"
+        params: list = []
+        if not include_inactive:
+            sql += " AND i.is_active = 1"
+        if search:
+            sql += " AND i.name LIKE ?"
+            params.append(f"%{search}%")
+        if category_id is not None:
+            sql += " AND i.category_id = ?"
+            params.append(category_id)
+        sql += " ORDER BY i.name COLLATE NOCASE"
+        rows = self.db.connection.execute(sql, params).fetchall()
+        return [_ing(r) for r in rows]
+
+    def list_low_stock(self) -> list[Ingredient]:
+        """Active items with quantity_on_hand <= reorder_level."""
+        rows = self.db.connection.execute(
+            _ING_SELECT
+            + " WHERE i.is_active = 1 AND i.quantity_on_hand <= i.reorder_level"
+            " ORDER BY i.name COLLATE NOCASE"
+        ).fetchall()
+        return [_ing(r) for r in rows]
+
+    def add(self, i: Ingredient) -> int:
+        """Insert an ingredient (quantity always starts at 0)."""
+        try:
+            with self.db.transaction() as c:
+                return c.execute(
+                    "INSERT INTO ingredient (name, category_id, supplier_id, "
+                    "unit, quantity_on_hand, reorder_level, par_level, "
+                    "unit_cost_cents) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                    (
+                        i.name,
+                        i.category_id,
+                        i.supplier_id,
+                        i.unit,
+                        i.reorder_level,
+                        i.par_level,
+                        i.unit_cost_cents,
+                    ),
+                ).lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "ingredient", i.name) from exc
+
+    def update(self, i: Ingredient) -> None:
+        """Update descriptive fields (never quantity_on_hand)."""
+        try:
+            with self.db.transaction() as c:
+                c.execute(
+                    "UPDATE ingredient SET name=?, category_id=?, supplier_id=?, "
+                    "unit=?, reorder_level=?, par_level=?, unit_cost_cents=? "
+                    "WHERE ingredient_id=?",
+                    (
+                        i.name,
+                        i.category_id,
+                        i.supplier_id,
+                        i.unit,
+                        i.reorder_level,
+                        i.par_level,
+                        i.unit_cost_cents,
+                        i.ingredient_id,
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "ingredient", i.name) from exc
+
+    def set_active(self, ingredient_id: int, active: bool) -> None:
+        """Activate or deactivate an ingredient."""
+        with self.db.transaction() as c:
+            c.execute(
+                "UPDATE ingredient SET is_active = ? WHERE ingredient_id = ?",
+                (1 if active else 0, ingredient_id),
+            )
+
+    def update_stock(
+        self,
+        ingredient_id: int,
+        quantity_on_hand: float,
+        unit_cost_cents: Optional[int] = None,
+    ) -> None:
+        """Set quantity (and optionally unit cost); joins caller's transaction."""
+        with self.db.transaction() as c:
+            if unit_cost_cents is None:
+                c.execute(
+                    "UPDATE ingredient SET quantity_on_hand = ? "
+                    "WHERE ingredient_id = ?",
+                    (round(quantity_on_hand, 3), ingredient_id),
+                )
+            else:
+                c.execute(
+                    "UPDATE ingredient SET quantity_on_hand = ?, "
+                    "unit_cost_cents = ? WHERE ingredient_id = ?",
+                    (round(quantity_on_hand, 3), unit_cost_cents, ingredient_id),
+                )
+
+
+class TransactionRepository:
+    """Table: stock_transaction."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def add(
+        self,
+        ingredient_id: int,
+        txn_type: str,
+        quantity: float,
+        unit_cost_cents: int,
+        total_cost_cents: int,
+        txn_date: str,
+        note: str = "",
+    ) -> int:
+        """Insert a transaction; joins caller's transaction."""
+        with self.db.transaction() as c:
+            return c.execute(
+                "INSERT INTO stock_transaction (ingredient_id, txn_type, "
+                "quantity, unit_cost_cents, total_cost_cents, txn_date, note) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ingredient_id,
+                    txn_type,
+                    round(quantity, 3),
+                    unit_cost_cents,
+                    total_cost_cents,
+                    txn_date,
+                    note,
+                ),
+            ).lastrowid
+
+    def list(
+        self,
+        ingredient_id: Optional[int] = None,
+        txn_type: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+    ) -> list[StockTransaction]:
+        """Return transactions newest first, filtered."""
+        sql = (
+            "SELECT t.*, i.name AS ingredient_name, i.unit AS unit "
+            "FROM stock_transaction t "
+            "JOIN ingredient i ON i.ingredient_id = t.ingredient_id WHERE 1=1"
+        )
+        params: list = []
+        if ingredient_id is not None:
+            sql += " AND t.ingredient_id = ?"
+            params.append(ingredient_id)
+        if txn_type:
+            sql += " AND t.txn_type = ?"
+            params.append(txn_type)
+        if date_from:
+            sql += " AND t.txn_date >= ?"
+            params.append(date_from)
+        if date_to:
+            sql += " AND t.txn_date <= ?"
+            params.append(date_to)
+        sql += " ORDER BY t.txn_date DESC, t.txn_id DESC"
+        return [
+            StockTransaction(
+                r["txn_id"],
+                r["ingredient_id"],
+                r["txn_type"],
+                r["quantity"],
+                r["unit_cost_cents"],
+                r["total_cost_cents"],
+                r["txn_date"],
+                r["note"] or "",
+                r["ingredient_name"],
+                r["unit"],
+            )
+            for r in self.db.connection.execute(sql, params).fetchall()
+        ]
+
+    def sum_cost(self, txn_type: str, month: str) -> int:
+        """Total cost in cents of a transaction type within YYYY-MM."""
+        row = self.db.connection.execute(
+            "SELECT COALESCE(SUM(total_cost_cents), 0) AS s FROM stock_transaction "
+            "WHERE txn_type = ? AND txn_date LIKE ?",
+            (txn_type, month + "-%"),
+        ).fetchone()
+        return int(row["s"])
+
+    def spend_by_category(self, month: str) -> list[tuple[str, int]]:
+        """RECEIVE totals grouped by category, highest first."""
+        rows = self.db.connection.execute(
+            "SELECT c.name AS name, SUM(t.total_cost_cents) AS s "
+            "FROM stock_transaction t "
+            "JOIN ingredient i ON i.ingredient_id = t.ingredient_id "
+            "JOIN category c ON c.category_id = i.category_id "
+            "WHERE t.txn_type = 'RECEIVE' AND t.txn_date LIKE ? "
+            "GROUP BY c.category_id ORDER BY s DESC, c.name",
+            (month + "-%",),
+        ).fetchall()
+        return [(r["name"], int(r["s"])) for r in rows]
+
+
+class BudgetRepository:
+    """Table: monthly_budget."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def get(self, month: str) -> Optional[MonthlyBudget]:
+        """Return the month's budget or None."""
+        r = self.db.connection.execute(
+            "SELECT * FROM monthly_budget WHERE month = ?", (month,)
+        ).fetchone()
+        return MonthlyBudget(r["month"], r["amount_cents"]) if r else None
+
+    def upsert(self, month: str, amount_cents: int) -> None:
+        """Insert or update the month's budget."""
+        with self.db.transaction() as c:
+            c.execute(
+                "INSERT INTO monthly_budget (month, amount_cents) VALUES (?, ?) "
+                "ON CONFLICT(month) DO UPDATE SET amount_cents = excluded.amount_cents",
+                (month, amount_cents),
+            )
