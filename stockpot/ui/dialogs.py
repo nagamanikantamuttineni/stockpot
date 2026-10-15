@@ -75,12 +75,13 @@ class IngredientDialog(_Dialog):
         super().__init__(parent, "Edit ingredient" if ingredient else "Add ingredient")
         self.inv, self.ingredient = inv, ingredient
         self.cats = {c.name: c.category_id for c in inv.categories.list()}
-        self.sups = {s.name: s.supplier_id for s in inv.suppliers.list()}
+        self.sups = {s.name: s for s in inv.suppliers.list()}
         i = ingredient
         self.name = tk.StringVar(value=i.name if i else "")
         self.cat = tk.StringVar(value=i.category_name if i else next(iter(self.cats)))
         self.unit = tk.StringVar(value=i.unit if i else "each")
-        self.sup = tk.StringVar(value=(i.supplier_name if i else "") or "(none)")
+        self.sup = tk.StringVar(value=(i.supplier_name if i else "") or "")
+        self.sup_phone, self.sup_email = tk.StringVar(), tk.StringVar()
         self.reorder = tk.StringVar(value=f"{i.reorder_level:g}" if i else "0")
         self.par = tk.StringVar(value=f"{i.par_level:g}" if i else "0")
         self.cost = tk.StringVar(
@@ -89,15 +90,35 @@ class IngredientDialog(_Dialog):
         first = self.add_field("Name", ttk.Entry(self.form, textvariable=self.name, width=30))
         self.add_field("Category", ttk.Combobox(self.form, textvariable=self.cat, values=list(self.cats), state="readonly"))
         self.add_field("Unit", ttk.Combobox(self.form, textvariable=self.unit, values=UNITS, state="readonly"))
-        self.add_field("Supplier", ttk.Combobox(self.form, textvariable=self.sup, values=["(none)"] + list(self.sups), state="readonly"))
+        self.add_field("Supplier", ttk.Combobox(self.form, textvariable=self.sup, values=list(self.sups)))
+        self.add_field("Supplier phone", ttk.Entry(self.form, textvariable=self.sup_phone))
+        self.add_field("Supplier email", ttk.Entry(self.form, textvariable=self.sup_email))
+        ttk.Label(
+            self.form, text="Type a new supplier or pick one. Contact details show on the Reorder tab.",
+            style="Muted.TLabel", wraplength=300,
+        ).grid(row=self._row, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self._row += 1
+        self.sup.trace_add("write", lambda *_: self._fill_contact())
+        self._fill_contact()
         self.add_field("Reorder at", ttk.Entry(self.form, textvariable=self.reorder))
         self.add_field("Restock up to", ttk.Entry(self.form, textvariable=self.par))
         self.add_field("Unit cost ($)", ttk.Entry(self.form, textvariable=self.cost))
         first.focus_set()
 
+    def _fill_contact(self) -> None:
+        """When the typed name matches a known supplier, show its saved contact."""
+        typed = self.sup.get().strip().lower()
+        for name, s in self.sups.items():
+            if name.lower() == typed:
+                self.sup_phone.set(s.phone or "")
+                self.sup_email.set(s.email or "")
+                return
+
     def apply(self) -> None:
         cents = to_cents(self.cost.get(), "Unit cost")
-        sid = self.sups.get(self.sup.get())
+        sid = self.inv.ensure_supplier(
+            self.sup.get(), self.sup_phone.get(), self.sup_email.get()
+        )
         if self.ingredient is None:
             self.inv.add_ingredient(
                 self.name.get(), self.cats[self.cat.get()], self.unit.get(),

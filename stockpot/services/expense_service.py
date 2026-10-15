@@ -76,12 +76,12 @@ class ExpenseService:
             ledger=ledger,
         )
 
-    def remove(self, line: ExpenseLine) -> str:
+    def remove(self, line: ExpenseLine, force: bool = False) -> str:
         """Remove one ledger entry; returns a short description of what happened."""
         if line.kind == "Wages" and line.staff_id is not None:
             self.shifts.delete(line.staff_id, line.date)
             return "Shift removed."
         if line.kind == "Delivery" and line.txn_id is not None:
-            self.inventory.void_delivery(line.txn_id)
+            self.inventory.void_delivery(line.txn_id, force)
             return "Delivery removed and stock adjusted."
         raise ValidationError("That entry cannot be removed.")

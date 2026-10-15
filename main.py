@@ -2,7 +2,9 @@
 from stockpot.data.database import Database
 from stockpot.errors import DatabaseError
 from stockpot.services.inventory_service import InventoryService
+from stockpot.services.budget_service import BudgetService
 from stockpot.services.expense_service import ExpenseService
+from stockpot.services.report_service import ReportService
 from stockpot.services.schedule_service import ScheduleService
 from stockpot.settings import Settings
 
@@ -21,7 +23,11 @@ def main() -> None:
     from stockpot.ui.main_window import MainWindow
 
     inv = InventoryService(db)
-    MainWindow(inv, ScheduleService(db), ExpenseService(db), settings.window_geometry).mainloop()
+    budget = BudgetService(db)
+    reports = ReportService(inv, budget)
+    MainWindow(
+        inv, ScheduleService(db), ExpenseService(db), reports, settings.window_geometry
+    ).mainloop()
     db.close()
 
 

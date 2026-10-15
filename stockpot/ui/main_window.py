@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from datetime import date
+from tkinter import filedialog, messagebox, ttk
 
 from stockpot.errors import StockPotError
 from stockpot.sample_data import load_sample_data, load_sample_schedule
 from stockpot.services.inventory_service import InventoryService
 from stockpot.services.expense_service import ExpenseService
+from stockpot.services.report_service import ReportService
 from stockpot.services.schedule_service import ScheduleService
 from stockpot.ui import theme
 from stockpot.ui.expenses_tab import ExpensesTab
+from stockpot.ui.history_tab import HistoryTab
 from stockpot.ui.inventory_tab import InventoryTab
+from stockpot.ui.reorder_tab import ReorderTab
 from stockpot.ui.schedule_tab import ScheduleTab
 
 
@@ -23,10 +27,11 @@ class MainWindow(tk.Tk):
         inv: InventoryService,
         sched: ScheduleService,
         expenses: ExpenseService,
+        reports: ReportService,
         geometry: str = "1100x760",
     ) -> None:
         super().__init__()
-        self.inv, self.sched, self.expenses = inv, sched, expenses
+        self.inv, self.sched, self.expenses, self.reports = inv, sched, expenses, reports
         self.title("StockPot")
         self.geometry(geometry)
         self.minsize(960, 620)
@@ -35,6 +40,7 @@ class MainWindow(tk.Tk):
         menu = tk.Menu(self)
         file_menu = tk.Menu(menu, tearoff=0)
         file_menu.add_command(label="Load sample data", command=self.load_sample)
+        file_menu.add_command(label="Back up database...", command=self.backup)
         file_menu.add_separator()
         file_menu.add_command(label="Quit", command=self.destroy)
         menu.add_cascade(label="File", menu=file_menu)
@@ -52,10 +58,14 @@ class MainWindow(tk.Tk):
         self.notebook.pack(fill="both", expand=True)
         self.inventory_tab = InventoryTab(self.notebook, inv, self.refresh_all)
         self.notebook.add(self.inventory_tab, text="Inventory")
+        self.reorder_tab = ReorderTab(self.notebook, inv, reports, self.refresh_all)
+        self.notebook.add(self.reorder_tab, text="Reorder")
         self.schedule_tab = ScheduleTab(self.notebook, sched, self.refresh_all)
         self.notebook.add(self.schedule_tab, text="Schedule")
         self.expenses_tab = ExpensesTab(self.notebook, expenses, self.refresh_all)
         self.notebook.add(self.expenses_tab, text="Expenses")
+        self.history_tab = HistoryTab(self.notebook, inv, reports, self.refresh_all)
+        self.notebook.add(self.history_tab, text="History")
 
         self.status = tk.StringVar()
         ttk.Label(self, textvariable=self.status, style="Status.TLabel").pack(
@@ -66,8 +76,10 @@ class MainWindow(tk.Tk):
     def refresh_all(self) -> None:
         """Refresh every tab and the summary line after a change."""
         self.inventory_tab.refresh()
+        self.reorder_tab.refresh()
         self.schedule_tab.refresh()
         self.expenses_tab.refresh()
+        self.history_tab.refresh()
         total = len(self.inv.list_ingredients())
         low = len(self.inv.list_low_stock())
         noun = "ingredient" if total == 1 else "ingredients"
@@ -77,6 +89,22 @@ class MainWindow(tk.Tk):
             if low == 0 and total
             else ""
         )
+
+    def backup(self) -> None:
+        """Save a copy of the whole database where the user chooses."""
+        path = filedialog.asksaveasfilename(
+            parent=self, defaultextension=".db",
+            initialfile=f"stockpot-backup-{date.today().isoformat()}.db",
+            filetypes=[("StockPot backup", "*.db")],
+        )  # fmt: skip
+        if not path:
+            return
+        try:
+            self.inv.db.backup(path)
+        except StockPotError as exc:
+            messagebox.showerror("StockPot", str(exc))
+            return
+        messagebox.showinfo("Backup saved", f"Your data was copied to:\n{path}")
 
     def load_sample(self) -> None:
         """Insert clearly fake demo data."""

@@ -338,6 +338,23 @@ class TransactionRepository:
         with self.db.transaction() as c:
             c.execute("DELETE FROM stock_transaction WHERE txn_id = ?", (txn_id,))
 
+    def delete_many(self, txn_ids: list[int]) -> int:
+        """Remove several transactions at once; returns how many were removed."""
+        removed = 0
+        with self.db.transaction() as c:
+            for start in range(0, len(txn_ids), 500):
+                chunk = txn_ids[start : start + 500]
+                marks = ",".join("?" * len(chunk))
+                removed += c.execute(
+                    f"DELETE FROM stock_transaction WHERE txn_id IN ({marks})", chunk
+                ).rowcount
+        return removed
+
+    def delete_all(self) -> int:
+        """Remove every transaction; returns how many were removed."""
+        with self.db.transaction() as c:
+            return c.execute("DELETE FROM stock_transaction").rowcount
+
     def latest_receive_cost(self, ingredient_id: int) -> Optional[int]:
         """Unit cost of the newest remaining delivery, or None."""
         row = self.db.connection.execute(

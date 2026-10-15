@@ -87,6 +87,7 @@ class ReorderLine:
     suggested_qty: float
     unit_cost_cents: int
     estimated_cost_cents: int
+    supplier_contact: str = ""
 
 
 @dataclass

@@ -18,7 +18,6 @@ COLUMNS = [
     ("unit", "Unit", 70, "w"),
     ("reorder", "Reorder at", 105, "e"),
     ("cost", "Unit cost", 90, "e"),
-    ("supplier", "Supplier", 190, "w"),
     ("status", "Status", 110, "w"),
 ]
 
@@ -48,21 +47,27 @@ class InventoryTab(ttk.Frame):
         self.cat_box = ttk.Combobox(bar, textvariable=self.cat, state="readonly", width=20)
         self.cat_box.pack(side="left")
         self.cat_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
+        self.show_inactive = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Show inactive", variable=self.show_inactive,
+                        command=self.refresh).pack(side="left", padx=(20, 0))  # fmt: skip
 
         actions = ttk.Frame(self, padding=(16, 6, 16, 10))
         actions.pack(fill="x")
         ttk.Button(actions, text="Add ingredient", style="Primary.TButton",
                    command=self.add).pack(side="left", padx=(0, 14))  # fmt: skip
         self.needs_row: list[ttk.Button] = []
+        self.toggle_text = tk.StringVar(value="Deactivate")
         for text, cmd in (
             ("Receive delivery", lambda: self.move("RECEIVE")),
             ("Record use", lambda: self.move("USE")),
             ("Record waste", lambda: self.move("WASTE")),
             ("Adjust count", lambda: self.move("ADJUST")),
             ("Edit", self.edit),
-            ("Deactivate", self.deactivate),
+            (None, self.deactivate),
         ):
             b = ttk.Button(actions, text=text, command=cmd)
+            if text is None:
+                b.config(textvariable=self.toggle_text)
             b.pack(side="left", padx=(0, 2))
             self.needs_row.append(b)
 
@@ -77,12 +82,13 @@ class InventoryTab(ttk.Frame):
         for key, title, width, anchor in COLUMNS:
             self.tree.heading(key, text=title, anchor=anchor,
                               command=lambda k=key: self._sort(k))  # fmt: skip
-            self.tree.column(key, width=width, anchor=anchor, stretch=key in ("name", "supplier"))
+            self.tree.column(key, width=width, anchor=anchor, stretch=key == "name")
         sb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.tree.tag_configure("low", foreground=theme.ALERT, background=theme.ALERT_TINT)
+        self.tree.tag_configure("off", foreground=theme.MUTED)
         self.tree.tag_configure("soon", foreground=theme.AMBER_INK, background=theme.AMBER_TINT)
         self.tree.bind("<Double-1>", lambda _e: self.edit())
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._sync_buttons())
@@ -102,7 +108,7 @@ class InventoryTab(ttk.Frame):
         cats = {c.name: c.category_id for c in self.inv.categories.list()}
         self.cat_box["values"] = ["All categories"] + list(cats)
         cid = cats.get(self.cat.get())
-        rows = self.inv.list_ingredients(self.search.get(), cid)
+        rows = self.inv.list_ingredients(self.search.get(), cid, self.show_inactive.get())
         keyfn = {
             "name": lambda i: i.name.lower(),
             "category": lambda i: i.category_name.lower(),
@@ -110,7 +116,6 @@ class InventoryTab(ttk.Frame):
             "unit": lambda i: i.unit,
             "reorder": lambda i: i.reorder_level,
             "cost": lambda i: i.unit_cost_cents,
-            "supplier": lambda i: i.supplier_name.lower(),
             "status": lambda i: (i.quantity_on_hand <= i.reorder_level) * 2
             + (i.quantity_on_hand <= i.reorder_level * 1.25),
         }[self._sort_key]
@@ -118,14 +123,14 @@ class InventoryTab(ttk.Frame):
         keep = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         for i in rows:
-            low = i.quantity_on_hand <= i.reorder_level
-            soon = not low and i.quantity_on_hand <= i.reorder_level * 1.25
-            tag = ("low",) if low else ("soon",) if soon else ()
+            low = i.is_active and i.quantity_on_hand <= i.reorder_level
+            soon = i.is_active and not low and i.quantity_on_hand <= i.reorder_level * 1.25
+            tag = ("off",) if not i.is_active else ("low",) if low else ("soon",) if soon else ()
             self.tree.insert(
                 "", "end", iid=str(i.ingredient_id), tags=tag,
                 values=(i.name, i.category_name, f"{i.quantity_on_hand:,.2f}", i.unit,
                         f"{i.reorder_level:g}", fmt(i.unit_cost_cents),
-                        i.supplier_name or "None", "Low" if low else "Reorder soon" if soon else ""),
+                        "Inactive" if not i.is_active else "Low" if low else "Reorder soon" if soon else ""),
             )  # fmt: skip
         for iid in keep:
             if self.tree.exists(iid):
@@ -137,9 +142,11 @@ class InventoryTab(ttk.Frame):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        state = "normal" if self.tree.selection() else "disabled"
+        sel = self.tree.selection()
         for b in self.needs_row:
-            b.state(["!disabled"] if state == "normal" else ["disabled"])
+            b.state(["!disabled"] if sel else ["disabled"])
+        ing = self._selected()
+        self.toggle_text.set("Reactivate" if ing and not ing.is_active else "Deactivate")
 
     def _sort(self, key: str) -> None:
         self._sort_rev = (not self._sort_rev) if key == self._sort_key else False
@@ -173,6 +180,10 @@ class InventoryTab(ttk.Frame):
     def deactivate(self) -> None:
         """Hide the selected ingredient; its history stays."""
         ing = self._selected()
+        if ing and not ing.is_active:
+            self.inv.set_active(ing.ingredient_id, True)
+            self.on_change()
+            return
         if not ing or not messagebox.askyesno(
             "Deactivate ingredient",
             f"Hide {ing.name} from the inventory? Its history is kept.",

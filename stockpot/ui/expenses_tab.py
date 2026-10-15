@@ -5,7 +5,7 @@ import tkinter as tk
 from datetime import date
 from tkinter import messagebox, ttk
 
-from stockpot.errors import StockPotError
+from stockpot.errors import StockAlreadyUsedError, StockPotError
 from stockpot.money import fmt
 from stockpot.services.expense_service import ExpenseService
 from stockpot.ui import theme
@@ -157,7 +157,19 @@ class ExpensesTab(ttk.Frame):
         if not messagebox.askyesno("Remove expense", ask):
             return
         try:
-            self.expenses.remove(line)
+            try:
+                self.expenses.remove(line)
+            except StockAlreadyUsedError:
+                if not messagebox.askyesno(
+                    "Remove anyway?",
+                    "Some of this delivery has already been used or counted away, so the "
+                    "stock can't be reversed exactly.\n\nRemove it anyway? The delivery and "
+                    "its cost disappear from your expenses, and the stock is set to what is "
+                    "left after taking this delivery out (never below zero). Your use and "
+                    "waste records stay.",
+                ):
+                    return
+                self.expenses.remove(line, force=True)
         except StockPotError as exc:
             messagebox.showwarning("Cannot remove", str(exc))
         self.on_change()

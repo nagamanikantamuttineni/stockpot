@@ -255,3 +255,121 @@ def test_absurdly_large_numbers_are_rejected_politely():
     for bad in ("1e999", "1e308", "99999999999", "nan", "inf"):
         with pytest.raises(ValidationError):
             to_cents(bad)
+
+
+def test_order_text_groups_by_supplier(env):
+    from stockpot.models import ReorderLine
+    from stockpot.services.report_service import ReportService
+    lines = [
+        ReorderLine("Acme", 1, "Flour", "kg", 1, 5, 20, 19, 150, 2850),
+        ReorderLine("Acme", 2, "Salt", "kg", 0, 2, 6, 6, 100, 600),
+        ReorderLine("Unassigned", 3, "Rice", "kg", 0, 2, 10, 10, 200, 2000),
+    ]
+    text = ReportService.order_text(lines)
+    assert "Acme:\n  19 kg Flour (about $28.50)" in text
+    assert text.index("Acme:") < text.index("Unassigned:")
+    assert text.endswith("Estimated total: $54.50")
+    assert ReportService.order_text([]) == "Nothing to order."
+
+
+def test_ensure_supplier_creates_finds_and_updates_contact(env):
+    inv = env[1]
+    a = inv.ensure_supplier("Harbor Meats", "555-1111", "a@b.com")
+    assert inv.ensure_supplier("harbor meats", "555-1111", "a@b.com") == a  # same, any case
+    assert len(inv.suppliers.list()) == 1
+    inv.ensure_supplier("HARBOR MEATS", "555-2222", "")  # contact changed
+    s = inv.suppliers.get(a)
+    assert (s.phone, s.email) == ("555-2222", None)
+    assert inv.ensure_supplier("", "1", "x@y.com") is None
+    assert inv.ensure_supplier("(none)") is None
+
+
+def test_bad_supplier_email_rejected(env):
+    import pytest
+    from stockpot.errors import ValidationError
+    inv = env[1]
+    for bad in ("nope", "a b@c.com", "@c.com", "a@"):
+        with pytest.raises(ValidationError):
+            inv.ensure_supplier("Acme", "", bad)
+
+
+def test_reorder_line_carries_supplier_contact(env):
+    from datetime import date
+    inv = env[1]
+    sid = inv.ensure_supplier("Acme", "555-0000", "x@acme.com")
+    iid = inv.add_ingredient("Salt", 1, "lb", 2, 10, 100, sid)
+    inv.receive_stock(iid, 1, 100, date.today())
+    line = inv.build_reorder_list()[0]
+    assert line.supplier == "Acme" and line.supplier_contact == "555-0000 | x@acme.com"
+
+
+def test_inactive_ingredients_can_be_listed_and_reactivated(env):
+    inv = env[1]
+    i = make(inv, "Old stock")
+    inv.set_active(i, False)
+    assert inv.list_ingredients() == []
+    shown = inv.list_ingredients(include_inactive=True)
+    assert [x.name for x in shown] == ["Old stock"] and not shown[0].is_active
+    inv.set_active(i, True)
+    assert [x.name for x in inv.list_ingredients()] == ["Old stock"]
+
+
+def test_period_ranges():
+    from datetime import date
+    from stockpot.services.periods import period_range
+    today = date(2026, 3, 15)
+    assert period_range("All time", today) == (None, None)
+    assert period_range("Last 7 days", today) == ("2026-03-09", "2026-03-15")
+    assert period_range("Last 30 days", today) == ("2026-02-14", "2026-03-15")
+    assert period_range("This month", today) == ("2026-03-01", "2026-03-15")
+    assert period_range("Last month", today) == ("2026-02-01", "2026-02-28")
+    assert period_range("Last month", date(2026, 1, 5)) == ("2025-12-01", "2025-12-31")
+
+
+def test_history_filters_and_backup(env, tmp_path):
+    from datetime import date
+    db, inv, _ = env
+    i = make(inv, "Flour")
+    inv.receive_stock(i, 10, 100, date.today())
+    inv.record_usage(i, 3, "USE", date.today())
+    assert len(inv.history()) == 2
+    assert [t.txn_type for t in inv.history(txn_type="USE")] == ["USE"]
+    assert inv.history(date_from="2999-01-01") == []
+    dest = tmp_path / "copy.db"
+    db.backup(str(dest))
+    import sqlite3
+    n = sqlite3.connect(dest).execute("select count(*) from stock_transaction").fetchone()[0]
+    assert n == 2
+
+
+def test_history_quantities_are_signed(env):
+    from datetime import date
+    inv = env[1]
+    i = make(inv, "Rice")
+    inv.receive_stock(i, 10, 100, date.today())
+    inv.record_usage(i, 3, "USE", date.today())
+    inv.record_usage(i, 1, "WASTE", date.today())
+    got = {t.txn_type: t.quantity for t in inv.history()}
+    assert got == {"RECEIVE": 10, "USE": -3, "WASTE": -1}
+
+
+def test_delete_history_keeps_stock_and_removes_expense(env):
+    from datetime import date
+    inv = env[1]
+    i = make(inv, "Rice")
+    t1 = inv.receive_stock(i, 10, 100, date.today())
+    inv.record_usage(i, 3, "USE", date.today())
+    assert inv.delete_history([]) == 0
+    assert inv.delete_history([t1]) == 1
+    assert [t.txn_type for t in inv.history()] == ["USE"]
+    assert inv.get(i).quantity_on_hand == 7  # stock untouched
+    assert inv.clear_history() == 1 and inv.history() == []
+    assert inv.get(i).quantity_on_hand == 7
+
+
+def test_delete_many_handles_large_batches(env):
+    from datetime import date
+    inv = env[1]
+    i = make(inv, "Rice")
+    ids = [inv.receive_stock(i, 1, 100, date.today()) for _ in range(1200)]
+    assert inv.delete_history(ids) == 1200

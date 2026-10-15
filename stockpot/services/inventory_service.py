@@ -11,7 +11,7 @@ from stockpot.data.repositories import (
     SupplierRepository,
     TransactionRepository,
 )
-from stockpot.errors import InsufficientStockError, ValidationError
+from stockpot.errors import InsufficientStockError, StockAlreadyUsedError, ValidationError
 from stockpot.models import (
     UNITS,
     Ingredient,
@@ -132,10 +132,13 @@ class InventoryService:
         return self.ingredients.get(ingredient_id)
 
     def list_ingredients(
-        self, search: str = "", category_id: Optional[int] = None
+        self,
+        search: str = "",
+        category_id: Optional[int] = None,
+        include_inactive: bool = False,
     ) -> list[Ingredient]:
-        """Active ingredients matching the filters."""
-        return self.ingredients.list(search.strip(), category_id)
+        """Ingredients matching the filters (active only unless include_inactive)."""
+        return self.ingredients.list(search.strip(), category_id, include_inactive)
 
     # ---- stock movements ----
     def receive_stock(
@@ -227,18 +230,20 @@ class InventoryService:
             self.ingredients.update_stock(ingredient_id, counted)
         return txn_id
 
-    def void_delivery(self, txn_id: int) -> None:
+    def void_delivery(self, txn_id: int, force: bool = False) -> None:
         """Remove a delivery entered by mistake.
 
         Stock drops by the delivered quantity and the cost leaves the month's
-        spending. Refused if part of it was already used, wasted or adjusted away.
+        spending. If part of it was already used, wasted or adjusted away this raises
+        StockAlreadyUsedError, unless force=True, which removes the delivery anyway and
+        leaves the stock at zero (never negative).
         """
         t = self.transactions.get(txn_id)
         if t.txn_type != "RECEIVE":
             raise ValidationError("Only deliveries can be removed here.")
         ing = self.ingredients.get(t.ingredient_id)
-        if ing.quantity_on_hand + 1e-9 < t.quantity:
-            raise ValidationError(
+        if not force and ing.quantity_on_hand + 1e-9 < t.quantity:
+            raise StockAlreadyUsedError(
                 f"Only {ing.quantity_on_hand:g} {ing.unit} of {ing.name} is on hand, "
                 f"but this delivery added {t.quantity:g}. Some of it has been used, "
                 "so use Adjust count to correct the stock instead."
@@ -267,6 +272,10 @@ class InventoryService:
     def build_reorder_list(self) -> list[ReorderLine]:
         """Suggested purchases grouped by supplier (Unassigned last)."""
         lines = []
+        contacts = {
+            s.supplier_id: " | ".join(x for x in (s.phone, s.email) if x)
+            for s in self.suppliers.list()
+        }
         for i in self.ingredients.list_low_stock():
             qty = round(max(i.par_level - i.quantity_on_hand, 0), 3)
             lines.append(
@@ -281,6 +290,7 @@ class InventoryService:
                     qty,
                     i.unit_cost_cents,
                     line_cost(qty, i.unit_cost_cents),
+                    contacts.get(i.supplier_id, ""),
                 )
             )
         lines.sort(
@@ -297,6 +307,20 @@ class InventoryService:
     ) -> list[StockTransaction]:
         """Filtered transaction history, newest first."""
         return self.transactions.list(ingredient_id, txn_type, date_from, date_to)
+
+    def delete_history(self, txn_ids: list[int]) -> int:
+        """Erase log entries only. Stock on hand is NOT changed.
+
+        Deleted deliveries no longer count toward the month's supply spending.
+        """
+        ids = [int(i) for i in txn_ids]
+        if not ids:
+            return 0
+        return self.transactions.delete_many(ids)
+
+    def clear_history(self) -> int:
+        """Erase the whole movement log. Stock on hand is NOT changed."""
+        return self.transactions.delete_all()
 
     # ---- categories / suppliers ----
     def add_category(self, name: str) -> int:
@@ -331,10 +355,33 @@ class InventoryService:
         ):
             if val and len(val) > cap:
                 raise ValidationError(f"{label} must be {cap} characters or fewer.")
+        email = (supplier.email or "").strip()
+        if email and ("@" not in email or " " in email or email.startswith("@") or email.endswith("@")):
+            raise ValidationError("Email must look like name@example.com.")
         if supplier.supplier_id:
             self.suppliers.update(supplier)
             return supplier.supplier_id
         return self.suppliers.add(supplier)
+
+    def ensure_supplier(
+        self, name: str, phone: str = "", email: str = ""
+    ) -> Optional[int]:
+        """Find a supplier by name (any capitalisation) or create it; keep its contact current.
+
+        A blank name means "no supplier" and returns None.
+        """
+        name = (name or "").strip()
+        if not name or name == "(none)":
+            return None
+        phone = (phone or "").strip() or None
+        email = (email or "").strip() or None
+        for existing in self.suppliers.list():
+            if existing.name.lower() == name.lower():
+                if (existing.phone, existing.email) != (phone, email):
+                    existing.phone, existing.email = phone, email
+                    self.save_supplier(existing)
+                return existing.supplier_id
+        return self.save_supplier(Supplier(0, name, phone, email, None))
 
     def delete_supplier(self, supplier_id: int) -> None:
         """Delete an unused supplier."""

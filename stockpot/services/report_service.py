@@ -21,6 +21,23 @@ class ReportService:
     def _open(path: str):
         return open(path, "w", newline="", encoding="utf-8-sig")
 
+    @staticmethod
+    def order_text(lines: list[ReorderLine]) -> str:
+        """Plain-text order list grouped by supplier, ready to paste into a message."""
+        if not lines:
+            return "Nothing to order."
+        out, current, total = [], None, 0
+        for l in lines:
+            if l.supplier != current:
+                if current is not None:
+                    out.append("")
+                current = l.supplier
+                out.append(f"{current} ({l.supplier_contact}):" if l.supplier_contact else f"{current}:")
+            out.append(f"  {l.suggested_qty:g} {l.unit} {l.ingredient} (about {fmt(l.estimated_cost_cents)})")
+            total += l.estimated_cost_cents
+        out += ["", f"Estimated total: {fmt(total)}"]
+        return "\n".join(out)
+
     def export_reorder_list(
         self, path: str, lines: Optional[list[ReorderLine]] = None
     ) -> int:
@@ -30,14 +47,14 @@ class ReportService:
             w = csv.writer(f)
             w.writerow(
                 ["Supplier", "Ingredient", "Unit", "On Hand", "Reorder Level",
-                 "Par Level", "Suggested Qty", "Unit Cost", "Est. Cost"]
+                 "Par Level", "Suggested Qty", "Unit Cost", "Est. Cost", "Supplier Contact"]
             )  # fmt: skip
             for l in lines:
                 w.writerow(
                     [l.supplier, l.ingredient, l.unit, f"{l.on_hand:.2f}",
                      f"{l.reorder_level:.2f}", f"{l.par_level:.2f}",
                      f"{l.suggested_qty:.2f}", fmt(l.unit_cost_cents),
-                     fmt(l.estimated_cost_cents)]
+                     fmt(l.estimated_cost_cents), l.supplier_contact]
                 )  # fmt: skip
         return len(lines)
 

@@ -6,7 +6,11 @@ from datetime import date, timedelta
 from stockpot.models import Supplier
 from stockpot.services.inventory_service import InventoryService
 
-SAMPLE_SUPPLIERS = ["Garden State Produce", "Shore Dairy Co.", "Harbor Meats"]
+SAMPLE_SUPPLIERS = [
+    ("Garden State Produce", "555-0101", "orders@example.com"),
+    ("Shore Dairy Co.", "555-0102", "sales@example.com"),
+    ("Harbor Meats", "555-0103", None),
+]
 
 # name, category, unit, reorder, par, cost_cents, supplier index, delivered qty
 SAMPLE_ITEMS = [
@@ -26,7 +30,7 @@ SAMPLE_ITEMS = [
 def load_sample_data(inv: InventoryService) -> int:
     """Insert sample suppliers, ingredients and deliveries; return item count."""
     cats = {c.name: c.category_id for c in inv.categories.list()}
-    sup_ids = [inv.save_supplier(Supplier(0, n)) for n in SAMPLE_SUPPLIERS]
+    sup_ids = [inv.save_supplier(Supplier(0, n, ph, em)) for n, ph, em in SAMPLE_SUPPLIERS]
     day = date.today() - timedelta(days=3)
     for name, cat, unit, reorder, par, cost, s, qty in SAMPLE_ITEMS:
         sid = sup_ids[s] if s is not None else None

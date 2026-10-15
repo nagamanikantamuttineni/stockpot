@@ -9,6 +9,10 @@ class ValidationError(StockPotError):
     """Input failed validation; message names the offending field."""
 
 
+class StockAlreadyUsedError(ValidationError):
+    """A delivery cannot be reversed cleanly because some of it is already used up."""
+
+
 class InsufficientStockError(StockPotError):
     """Requested quantity exceeds quantity on hand."""
 

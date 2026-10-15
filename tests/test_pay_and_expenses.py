@@ -165,3 +165,19 @@ def test_only_deliveries_can_be_voided(env):
     u = inv.record_usage(i, 1, "USE", date(2026, 10, 2))
     with pytest.raises(ValidationError, match="Only deliveries"):
         inv.void_delivery(u)
+
+
+def test_force_remove_used_delivery_clamps_stock_at_zero(env):
+    import pytest
+    from stockpot.errors import StockAlreadyUsedError
+    inv, _, exp = env
+    iid = inv.add_ingredient("Test", 1, "kg", 1, 10, 100)
+    t = inv.receive_stock(iid, 10, 100, date.today())
+    inv.record_usage(iid, 10, "USE", date.today())
+    line = [l for l in exp.get_month(date.today().strftime("%Y-%m")).ledger if l.txn_id == t][0]
+    with pytest.raises(StockAlreadyUsedError):
+        exp.remove(line)
+    assert exp.get_month(date.today().strftime("%Y-%m")).supplies_cents == 1000  # untouched
+    exp.remove(line, force=True)
+    assert exp.get_month(date.today().strftime("%Y-%m")).supplies_cents == 0
+    assert inv.get(iid).quantity_on_hand == 0
