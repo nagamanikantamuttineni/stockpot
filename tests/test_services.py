@@ -33,7 +33,7 @@ def make(inv, name="Basil", **kw):
 def test_default_categories_and_version(env):
     db, inv, _ = env
     assert len(inv.categories.list()) == 7
-    assert db.connection.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert db.connection.execute("PRAGMA user_version").fetchone()[0] == 3
 
 
 def test_add_ingredient_starts_at_zero(env):
@@ -245,3 +245,13 @@ def test_backup(tmp_path):
     copy = Database(str(tmp_path / "b.db"))
     copy.initialize()
     assert len(InventoryService(copy).categories.list()) == 8
+
+
+def test_absurdly_large_numbers_are_rejected_politely():
+    import pytest
+    from datetime import date
+    from stockpot.errors import ValidationError
+    from stockpot.money import to_cents
+    for bad in ("1e999", "1e308", "99999999999", "nan", "inf"):
+        with pytest.raises(ValidationError):
+            to_cents(bad)

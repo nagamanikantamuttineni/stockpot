@@ -10,6 +10,8 @@ from stockpot.models import (
     Category,
     Ingredient,
     MonthlyBudget,
+    Shift,
+    Staff,
     StockTransaction,
     Supplier,
 )
@@ -324,6 +326,27 @@ class TransactionRepository:
                 ),
             ).lastrowid
 
+    def get(self, txn_id: int) -> StockTransaction:
+        """Return one transaction or raise NotFoundError."""
+        rows = [t for t in self.list() if t.txn_id == txn_id]
+        if not rows:
+            raise NotFoundError("That entry no longer exists.")
+        return rows[0]
+
+    def delete(self, txn_id: int) -> None:
+        """Remove a transaction; joins caller's transaction."""
+        with self.db.transaction() as c:
+            c.execute("DELETE FROM stock_transaction WHERE txn_id = ?", (txn_id,))
+
+    def latest_receive_cost(self, ingredient_id: int) -> Optional[int]:
+        """Unit cost of the newest remaining delivery, or None."""
+        row = self.db.connection.execute(
+            "SELECT unit_cost_cents FROM stock_transaction WHERE ingredient_id = ? "
+            "AND txn_type = 'RECEIVE' ORDER BY txn_date DESC, txn_id DESC LIMIT 1",
+            (ingredient_id,),
+        ).fetchone()
+        return int(row["unit_cost_cents"]) if row else None
+
     def list(
         self,
         ingredient_id: Optional[int] = None,
@@ -410,4 +433,123 @@ class BudgetRepository:
                 "INSERT INTO monthly_budget (month, amount_cents) VALUES (?, ?) "
                 "ON CONFLICT(month) DO UPDATE SET amount_cents = excluded.amount_cents",
                 (month, amount_cents),
+            )
+
+
+class StaffRepository:
+    """Table: staff."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _s(r: sqlite3.Row) -> Staff:
+        return Staff(
+            r["staff_id"], r["name"], r["role"], bool(r["is_active"]),
+            r["hourly_rate_cents"],
+        )  # fmt: skip
+
+    def list(self, include_inactive: bool = False) -> list[Staff]:
+        """Staff sorted by role then name."""
+        sql = "SELECT * FROM staff"
+        if not include_inactive:
+            sql += " WHERE is_active = 1"
+        sql += " ORDER BY role COLLATE NOCASE, name COLLATE NOCASE"
+        return [self._s(r) for r in self.db.connection.execute(sql).fetchall()]
+
+    def get(self, staff_id: int) -> Staff:
+        """Return one person or raise NotFoundError."""
+        r = self.db.connection.execute(
+            "SELECT * FROM staff WHERE staff_id = ?", (staff_id,)
+        ).fetchone()
+        if r is None:
+            raise NotFoundError("Staff member not found.")
+        return self._s(r)
+
+    def add(self, name: str, role: str, rate_cents: int) -> int:
+        """Insert a person."""
+        try:
+            with self.db.transaction() as c:
+                return c.execute(
+                    "INSERT INTO staff (name, role, hourly_rate_cents) VALUES (?, ?, ?)",
+                    (name, role, rate_cents),
+                ).lastrowid
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "staff member", name) from exc
+
+    def update(self, staff_id: int, name: str, role: str, rate_cents: int) -> None:
+        """Change a person's name, role and hourly pay."""
+        try:
+            with self.db.transaction() as c:
+                c.execute(
+                    "UPDATE staff SET name = ?, role = ?, hourly_rate_cents = ? "
+                    "WHERE staff_id = ?",
+                    (name, role, rate_cents, staff_id),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise _unique(exc, "staff member", name) from exc
+
+    def set_active(self, staff_id: int, active: bool) -> None:
+        """Activate or deactivate a person."""
+        with self.db.transaction() as c:
+            c.execute(
+                "UPDATE staff SET is_active = ? WHERE staff_id = ?",
+                (1 if active else 0, staff_id),
+            )
+
+
+class ShiftRepository:
+    """Table: shift."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _s(r: sqlite3.Row) -> Shift:
+        return Shift(
+            r["shift_id"], r["staff_id"], r["shift_date"], r["start_time"],
+            r["end_time"], r["note"] or "", r["hourly_rate_cents"],
+        )  # fmt: skip
+
+    def between(self, date_from: str, date_to: str) -> list[Shift]:
+        """Shifts with date_from <= shift_date <= date_to."""
+        rows = self.db.connection.execute(
+            "SELECT * FROM shift WHERE shift_date >= ? AND shift_date <= ? "
+            "ORDER BY shift_date, start_time",
+            (date_from, date_to),
+        ).fetchall()
+        return [self._s(r) for r in rows]
+
+    def get(self, staff_id: int, day: str) -> Optional[Shift]:
+        """The person's shift on that day, if any."""
+        r = self.db.connection.execute(
+            "SELECT * FROM shift WHERE staff_id = ? AND shift_date = ?",
+            (staff_id, day),
+        ).fetchone()
+        return self._s(r) if r else None
+
+    def upsert(
+        self, staff_id: int, day: str, start: str, end: str, note: str, rate_cents: int
+    ) -> int:
+        """Insert the shift, or replace the person's shift for that day."""
+        with self.db.transaction() as c:
+            c.execute(
+                "INSERT INTO shift (staff_id, shift_date, start_time, end_time, note, "
+                "hourly_rate_cents) VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(staff_id, shift_date) DO UPDATE SET "
+                "start_time = excluded.start_time, end_time = excluded.end_time, "
+                "note = excluded.note, hourly_rate_cents = excluded.hourly_rate_cents",
+                (staff_id, day, start, end, note, rate_cents),
+            )
+            return c.execute(
+                "SELECT shift_id FROM shift WHERE staff_id = ? AND shift_date = ?",
+                (staff_id, day),
+            ).fetchone()["shift_id"]
+
+    def delete(self, staff_id: int, day: str) -> None:
+        """Remove the person's shift on that day."""
+        with self.db.transaction() as c:
+            c.execute(
+                "DELETE FROM shift WHERE staff_id = ? AND shift_date = ?",
+                (staff_id, day),
             )

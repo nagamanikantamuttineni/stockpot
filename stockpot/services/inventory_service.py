@@ -29,6 +29,8 @@ def _num(value, field: str) -> float:
         raise ValidationError(f"{field} must be a number.") from None
     if number != number or number in (float("inf"), float("-inf")):
         raise ValidationError(f"{field} must be a number.")
+    if abs(number) > 10_000_000:
+        raise ValidationError(f"{field} is too large.")
     return round(number, 3)
 
 
@@ -73,6 +75,8 @@ class InventoryService:
             raise ValidationError("Par level must be at least the reorder level.")
         if not isinstance(unit_cost_cents, int) or unit_cost_cents < 0:
             raise ValidationError("Unit cost must be zero or more.")
+        if unit_cost_cents > 1_000_000_000:
+            raise ValidationError("Unit cost is too large.")
         self.categories.get(category_id)
         return name, reorder, par
 
@@ -148,6 +152,8 @@ class InventoryService:
             raise ValidationError("Quantity must be greater than zero.")
         if not isinstance(unit_cost_cents, int) or unit_cost_cents < 0:
             raise ValidationError("Unit cost must be zero or more.")
+        if unit_cost_cents > 1_000_000_000:
+            raise ValidationError("Unit cost is too large.")
         iso = _check_date(txn_date)
         note = self._note(note)
         ing = self.ingredients.get(ingredient_id)
@@ -220,6 +226,31 @@ class InventoryService:
             )
             self.ingredients.update_stock(ingredient_id, counted)
         return txn_id
+
+    def void_delivery(self, txn_id: int) -> None:
+        """Remove a delivery entered by mistake.
+
+        Stock drops by the delivered quantity and the cost leaves the month's
+        spending. Refused if part of it was already used, wasted or adjusted away.
+        """
+        t = self.transactions.get(txn_id)
+        if t.txn_type != "RECEIVE":
+            raise ValidationError("Only deliveries can be removed here.")
+        ing = self.ingredients.get(t.ingredient_id)
+        if ing.quantity_on_hand + 1e-9 < t.quantity:
+            raise ValidationError(
+                f"Only {ing.quantity_on_hand:g} {ing.unit} of {ing.name} is on hand, "
+                f"but this delivery added {t.quantity:g}. Some of it has been used, "
+                "so use Adjust count to correct the stock instead."
+            )
+        with self.db.transaction():
+            self.transactions.delete(txn_id)
+            previous = self.transactions.latest_receive_cost(ing.ingredient_id)
+            self.ingredients.update_stock(
+                ing.ingredient_id,
+                max(ing.quantity_on_hand - t.quantity, 0),
+                previous if previous is not None else ing.unit_cost_cents,
+            )
 
     @staticmethod
     def _note(note: str) -> str:

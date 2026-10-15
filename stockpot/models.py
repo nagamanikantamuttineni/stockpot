@@ -100,3 +100,52 @@ class BudgetSummary:
     percent_used: Optional[float]
     waste_cents: int
     status: str  # NO BUDGET / OK / WARNING / OVER
+
+
+@dataclass
+class Staff:
+    """A person who can be scheduled."""
+
+    staff_id: int
+    name: str
+    role: str
+    is_active: bool = True
+    hourly_rate_cents: int = 0
+
+
+@dataclass
+class Shift:
+    """One person's shift on one day (24-hour HH:MM strings)."""
+
+    shift_id: int
+    staff_id: int
+    shift_date: str
+    start_time: str
+    end_time: str
+    note: str = ""
+    hourly_rate_cents: int = 0
+
+
+@dataclass
+class ExpenseLine:
+    """One row of the expense ledger: a delivery or a shift's wages."""
+
+    date: str
+    kind: str  # "Delivery" or "Wages"
+    description: str
+    amount_cents: int
+    txn_id: Optional[int] = None  # set for deliveries
+    staff_id: Optional[int] = None  # set for wages
+
+
+@dataclass
+class ExpenseSummary:
+    """Everything spent in one month."""
+
+    month: str
+    supplies_cents: int
+    labor_cents: int
+    total_cents: int
+    supplies_by_category: list  # [(category, cents)]
+    labor_by_person: list  # [(name, hours, cents)]
+    ledger: list  # [ExpenseLine], newest first

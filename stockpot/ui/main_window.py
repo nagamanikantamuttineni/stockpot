@@ -1,0 +1,95 @@
+"""Main window: header, tabs, status line."""
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from stockpot.errors import StockPotError
+from stockpot.sample_data import load_sample_data, load_sample_schedule
+from stockpot.services.inventory_service import InventoryService
+from stockpot.services.expense_service import ExpenseService
+from stockpot.services.schedule_service import ScheduleService
+from stockpot.ui import theme
+from stockpot.ui.expenses_tab import ExpensesTab
+from stockpot.ui.inventory_tab import InventoryTab
+from stockpot.ui.schedule_tab import ScheduleTab
+
+
+class MainWindow(tk.Tk):
+    """Top-level application window."""
+
+    def __init__(
+        self,
+        inv: InventoryService,
+        sched: ScheduleService,
+        expenses: ExpenseService,
+        geometry: str = "1100x760",
+    ) -> None:
+        super().__init__()
+        self.inv, self.sched, self.expenses = inv, sched, expenses
+        self.title("StockPot")
+        self.geometry(geometry)
+        self.minsize(960, 620)
+        theme.apply_theme(self)
+
+        menu = tk.Menu(self)
+        file_menu = tk.Menu(menu, tearoff=0)
+        file_menu.add_command(label="Load sample data", command=self.load_sample)
+        file_menu.add_separator()
+        file_menu.add_command(label="Quit", command=self.destroy)
+        menu.add_cascade(label="File", menu=file_menu)
+        self.config(menu=menu)
+
+        header = ttk.Frame(self, style="Header.TFrame", padding=(20, 16, 20, 16))
+        header.pack(fill="x")
+        ttk.Label(header, text="StockPot", style="HeaderTitle.TLabel").pack(side="left")
+        self.summary = tk.StringVar()
+        ttk.Label(header, textvariable=self.summary, style="HeaderMuted.TLabel").pack(
+            side="right"
+        )
+
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True)
+        self.inventory_tab = InventoryTab(self.notebook, inv, self.refresh_all)
+        self.notebook.add(self.inventory_tab, text="Inventory")
+        self.schedule_tab = ScheduleTab(self.notebook, sched, self.refresh_all)
+        self.notebook.add(self.schedule_tab, text="Schedule")
+        self.expenses_tab = ExpensesTab(self.notebook, expenses, self.refresh_all)
+        self.notebook.add(self.expenses_tab, text="Expenses")
+
+        self.status = tk.StringVar()
+        ttk.Label(self, textvariable=self.status, style="Status.TLabel").pack(
+            fill="x", side="bottom"
+        )
+        self.refresh_all()
+
+    def refresh_all(self) -> None:
+        """Refresh every tab and the summary line after a change."""
+        self.inventory_tab.refresh()
+        self.schedule_tab.refresh()
+        self.expenses_tab.refresh()
+        total = len(self.inv.list_ingredients())
+        low = len(self.inv.list_low_stock())
+        noun = "ingredient" if total == 1 else "ingredients"
+        self.summary.set(f"{total} {noun}, {low} at or below reorder level")
+        self.status.set(
+            "Everything is stocked above its reorder level."
+            if low == 0 and total
+            else ""
+        )
+
+    def load_sample(self) -> None:
+        """Insert clearly fake demo data."""
+        if self.inv.list_ingredients() or self.sched.list_staff():
+            messagebox.showinfo(
+                "Load sample data", "Sample data can only be loaded into an empty inventory."
+            )
+            return
+        try:
+            n = load_sample_data(self.inv)
+            load_sample_schedule(self.sched)
+        except StockPotError as exc:
+            messagebox.showerror("StockPot", str(exc))
+            return
+        self.refresh_all()
+        messagebox.showinfo("Sample data loaded", f"Added {n} sample ingredients and a sample staff schedule for demos.")

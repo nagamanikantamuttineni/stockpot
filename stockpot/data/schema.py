@@ -1,8 +1,8 @@
 """Schema script (design doc Appendix B)."""
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
-SCHEMA_SQL = """
+SCHEMA_V1_SQL = """
 CREATE TABLE category (
     category_id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE
@@ -51,3 +51,35 @@ INSERT INTO category (name) VALUES
     ('Produce'), ('Meat & Seafood'), ('Dairy'), ('Dry Goods'),
     ('Beverages'), ('Paper & Disposables'), ('Cleaning Supplies');
 """
+
+# Version 2 adds staff scheduling (one shift per person per day).
+SCHEMA_V2_SQL = """
+CREATE TABLE staff (
+    staff_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    role TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+);
+CREATE TABLE shift (
+    shift_id INTEGER PRIMARY KEY,
+    staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+    shift_date TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL,
+    note TEXT,
+    CHECK (end_time > start_time),
+    UNIQUE (staff_id, shift_date)
+);
+CREATE INDEX idx_shift_date ON shift(shift_date);
+"""
+
+# Version 3 adds pay: a rate per person, and the rate each shift was worked at.
+SCHEMA_V3_SQL = """
+ALTER TABLE staff ADD COLUMN hourly_rate_cents INTEGER NOT NULL DEFAULT 0
+    CHECK (hourly_rate_cents >= 0);
+ALTER TABLE shift ADD COLUMN hourly_rate_cents INTEGER NOT NULL DEFAULT 0
+    CHECK (hourly_rate_cents >= 0);
+"""
+
+# Applied in order to a database whose user_version is below the key.
+MIGRATIONS = {1: SCHEMA_V1_SQL, 2: SCHEMA_V2_SQL, 3: SCHEMA_V3_SQL}

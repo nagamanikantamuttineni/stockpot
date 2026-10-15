@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from stockpot.data.schema import SCHEMA_SQL, SCHEMA_VERSION
+from stockpot.data.schema import MIGRATIONS, SCHEMA_VERSION
 from stockpot.errors import DatabaseError
 
 log = logging.getLogger("stockpot")
@@ -30,9 +30,11 @@ class Database:
             self.conn.isolation_level = None  # explicit transaction control
             self.conn.execute("PRAGMA foreign_keys = ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                self.conn.executescript(SCHEMA_SQL)
-                self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            for target in sorted(MIGRATIONS):
+                if version < target:
+                    self.conn.executescript(MIGRATIONS[target])
+                    self.conn.execute(f"PRAGMA user_version = {target}")
+                    version = target
         except (sqlite3.Error, OSError) as exc:
             log.exception("initialize failed")
             raise DatabaseError(
