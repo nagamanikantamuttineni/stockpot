@@ -92,10 +92,11 @@ class MainWindow(tk.Tk):
 
     def backup(self) -> None:
         """Save a copy of the whole database where the user chooses."""
+        ext = self.inv.db.backup_suffix  # ".sql" on MySQL, ".db" on SQLite
         path = filedialog.asksaveasfilename(
-            parent=self, defaultextension=".db",
-            initialfile=f"stockpot-backup-{date.today().isoformat()}.db",
-            filetypes=[("StockPot backup", "*.db")],
+            parent=self, defaultextension=ext,
+            initialfile=f"stockpot-backup-{date.today().isoformat()}{ext}",
+            filetypes=[("StockPot backup", f"*{ext}")],
         )  # fmt: skip
         if not path:
             return

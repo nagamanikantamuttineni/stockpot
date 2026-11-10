@@ -3,7 +3,6 @@ from datetime import date
 
 import pytest
 
-from stockpot.data.database import Database
 from stockpot.errors import ValidationError
 from stockpot.services.expense_service import ExpenseService
 from stockpot.services.inventory_service import InventoryService
@@ -13,9 +12,8 @@ D = date(2026, 10, 12)
 
 
 @pytest.fixture
-def env():
-    db = Database(":memory:")
-    db.initialize()
+def env(new_db):
+    db = new_db
     return InventoryService(db), ScheduleService(db), ExpenseService(db)
 
 

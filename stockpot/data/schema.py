@@ -1,4 +1,4 @@
-"""Schema script (design doc Appendix B)."""
+"""Schema scripts (design doc Appendix B): SQLite first, then the MySQL equivalents."""
 
 SCHEMA_VERSION = 3
 
@@ -83,3 +83,105 @@ ALTER TABLE shift ADD COLUMN hourly_rate_cents INTEGER NOT NULL DEFAULT 0
 
 # Applied in order to a database whose user_version is below the key.
 MIGRATIONS = {1: SCHEMA_V1_SQL, 2: SCHEMA_V2_SQL, 3: SCHEMA_V3_SQL}
+
+
+# ---------------------------------------------------------------------------
+# MySQL versions of the same three migrations.
+#
+# The tables, columns and rules are the same as above. The differences are
+# MySQL syntax, not design:
+#   * INTEGER PRIMARY KEY             -> INT AUTO_INCREMENT PRIMARY KEY
+#   * TEXT UNIQUE COLLATE NOCASE      -> VARCHAR(n) UNIQUE. MySQL can't index
+#     plain TEXT, and its default collation (utf8mb4_0900_ai_ci) already
+#     ignores case, so "Basil" and "basil" still count as duplicates.
+#   * REFERENCES written on a column  -> a separate FOREIGN KEY line. MySQL
+#     silently ignores the column-level form, so it would not be enforced.
+#   * A CHECK that compares two columns must be written at table level.
+#   * Dates use the real DATE / DATETIME types. The MySQL backend turns them
+#     back into 'YYYY-MM-DD' text, so the rest of the app is unchanged.
+# VARCHAR sizes match the length limits the services already enforce.
+# ---------------------------------------------------------------------------
+
+MYSQL_V1_SQL = """
+CREATE TABLE category (
+    category_id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(40) NOT NULL UNIQUE
+);
+CREATE TABLE supplier (
+    supplier_id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(80) NOT NULL UNIQUE,
+    phone VARCHAR(40),
+    email VARCHAR(254),
+    notes TEXT
+);
+CREATE TABLE ingredient (
+    ingredient_id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(80) NOT NULL UNIQUE,
+    category_id INT NOT NULL,
+    supplier_id INT,
+    unit VARCHAR(20) NOT NULL,
+    quantity_on_hand DOUBLE NOT NULL DEFAULT 0 CHECK (quantity_on_hand >= 0),
+    reorder_level DOUBLE NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
+    par_level DOUBLE NOT NULL DEFAULT 0,
+    unit_cost_cents BIGINT NOT NULL DEFAULT 0 CHECK (unit_cost_cents >= 0),
+    is_active TINYINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (par_level >= reorder_level),
+    FOREIGN KEY (category_id) REFERENCES category(category_id),
+    FOREIGN KEY (supplier_id) REFERENCES supplier(supplier_id)
+);
+CREATE TABLE stock_transaction (
+    txn_id INT AUTO_INCREMENT PRIMARY KEY,
+    ingredient_id INT NOT NULL,
+    txn_type VARCHAR(10) NOT NULL
+        CHECK (txn_type IN ('RECEIVE', 'USE', 'WASTE', 'ADJUST')),
+    quantity DOUBLE NOT NULL CHECK (quantity <> 0),
+    unit_cost_cents BIGINT NOT NULL CHECK (unit_cost_cents >= 0),
+    total_cost_cents BIGINT NOT NULL CHECK (total_cost_cents >= 0),
+    txn_date DATE NOT NULL,
+    note TEXT,
+    CHECK (txn_type <> 'RECEIVE' OR quantity > 0),
+    CHECK (txn_type NOT IN ('USE', 'WASTE') OR quantity < 0),
+    FOREIGN KEY (ingredient_id) REFERENCES ingredient(ingredient_id)
+);
+CREATE INDEX idx_txn_ingredient ON stock_transaction(ingredient_id);
+CREATE INDEX idx_txn_date_type ON stock_transaction(txn_date, txn_type);
+CREATE TABLE monthly_budget (
+    budget_id INT AUTO_INCREMENT PRIMARY KEY,
+    month CHAR(7) NOT NULL UNIQUE,
+    amount_cents BIGINT NOT NULL CHECK (amount_cents >= 0)
+);
+INSERT INTO category (name) VALUES
+    ('Produce'), ('Meat & Seafood'), ('Dairy'), ('Dry Goods'),
+    ('Beverages'), ('Paper & Disposables'), ('Cleaning Supplies');
+"""
+
+MYSQL_V2_SQL = """
+CREATE TABLE staff (
+    staff_id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(60) NOT NULL UNIQUE,
+    role VARCHAR(30) NOT NULL,
+    is_active TINYINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+);
+CREATE TABLE shift (
+    shift_id INT AUTO_INCREMENT PRIMARY KEY,
+    staff_id INT NOT NULL,
+    shift_date DATE NOT NULL,
+    start_time CHAR(5) NOT NULL,
+    end_time CHAR(5) NOT NULL,
+    note VARCHAR(100),
+    CHECK (end_time > start_time),
+    UNIQUE (staff_id, shift_date),
+    FOREIGN KEY (staff_id) REFERENCES staff(staff_id)
+);
+CREATE INDEX idx_shift_date ON shift(shift_date);
+"""
+
+MYSQL_V3_SQL = """
+ALTER TABLE staff ADD COLUMN hourly_rate_cents BIGINT NOT NULL DEFAULT 0
+    CHECK (hourly_rate_cents >= 0);
+ALTER TABLE shift ADD COLUMN hourly_rate_cents BIGINT NOT NULL DEFAULT 0
+    CHECK (hourly_rate_cents >= 0);
+"""
+
+MYSQL_MIGRATIONS = {1: MYSQL_V1_SQL, 2: MYSQL_V2_SQL, 3: MYSQL_V3_SQL}

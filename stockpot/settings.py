@@ -19,6 +19,14 @@ def data_folder() -> Path:
 class Settings:
     """User-adjustable settings with the documented defaults."""
 
+    # Which database to use: "mysql" (default) or "sqlite" (a local file,
+    # no server needed). The mysql_* values are only used for MySQL.
+    db_backend: str = "mysql"
+    mysql_host: str = "localhost"
+    mysql_port: int = 3306
+    mysql_user: str = "stockpot"
+    mysql_password: str = ""
+    mysql_database: str = "stockpot"
     db_path: str = ""
     backup_dir: str = ""
     date_display_format: str = "%m/%d/%Y"
@@ -56,3 +64,7 @@ class Settings:
         if path is None:
             return
         path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        try:  # the file holds the MySQL password, so only you may read it
+            path.chmod(0o600)
+        except OSError:
+            pass

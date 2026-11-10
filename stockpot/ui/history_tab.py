@@ -168,7 +168,7 @@ class HistoryTab(ttk.Frame):
             return
         try:
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            self.inv.db.backup(str(data_folder() / "backups" / f"before-clear-{stamp}.db"))
+            self.inv.db.backup(str(data_folder() / "backups" / f"before-clear-{stamp}{self.inv.db.backup_suffix}"))
             self.inv.clear_history()
         except StockPotError as exc:
             messagebox.showerror("StockPot", f"Nothing was deleted. {exc}")

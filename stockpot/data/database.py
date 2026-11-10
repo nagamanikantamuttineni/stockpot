@@ -12,9 +12,24 @@ from stockpot.errors import DatabaseError
 
 log = logging.getLogger("stockpot")
 
+# The error types that mean "a UNIQUE or CHECK rule was broken", for both
+# backends. Repositories catch this instead of sqlite3.IntegrityError, so the
+# same code works whether StockPot runs on SQLite or MySQL.
+try:
+    import mysql.connector as _mysql
+
+    INTEGRITY_ERRORS: tuple[type[Exception], ...] = (
+        sqlite3.IntegrityError,
+        _mysql.IntegrityError,
+    )
+except ImportError:  # the MySQL driver is optional when using SQLite
+    INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
 
 class Database:
     """Owns the single sqlite3 connection."""
+
+    backup_suffix = ".db"
 
     def __init__(self, path: str = ":memory:") -> None:
         self.path = path
@@ -40,6 +55,10 @@ class Database:
             raise DatabaseError(
                 "The database could not be opened or saved."
             ) from exc
+
+    def schema_version(self) -> int:
+        """The schema version currently in the database."""
+        return self.connection.execute("PRAGMA user_version").fetchone()[0]
 
     @property
     def connection(self) -> sqlite3.Connection:

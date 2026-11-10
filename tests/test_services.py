@@ -15,9 +15,8 @@ TODAY = date.today()
 
 
 @pytest.fixture
-def env():
-    db = Database(":memory:")
-    db.initialize()
+def env(new_db):
+    db = new_db
     inv = InventoryService(db)
     bud = BudgetService(db)
     return db, inv, bud
@@ -33,7 +32,7 @@ def make(inv, name="Basil", **kw):
 def test_default_categories_and_version(env):
     db, inv, _ = env
     assert len(inv.categories.list()) == 7
-    assert db.connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.schema_version() == 3
 
 
 def test_add_ingredient_starts_at_zero(env):
@@ -237,6 +236,7 @@ def test_csv_exports(env, tmp_path):
     assert rep.export_monthly_spending(str(tmp_path / "m.csv"), TODAY.strftime("%Y-%m")) == 1
 
 
+@pytest.mark.sqlite_only
 def test_backup(tmp_path):
     db = Database(str(tmp_path / "a.db"))
     db.initialize()
@@ -326,6 +326,7 @@ def test_period_ranges():
     assert period_range("Last month", date(2026, 1, 5)) == ("2025-12-01", "2025-12-31")
 
 
+@pytest.mark.sqlite_only
 def test_history_filters_and_backup(env, tmp_path):
     from datetime import date
     db, inv, _ = env

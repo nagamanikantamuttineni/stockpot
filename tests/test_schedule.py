@@ -15,10 +15,8 @@ MONDAY = date(2026, 10, 12)
 
 
 @pytest.fixture
-def sched():
-    db = Database(":memory:")
-    db.initialize()
-    return ScheduleService(db)
+def sched(new_db):
+    return ScheduleService(new_db)
 
 
 @pytest.mark.parametrize(
@@ -98,6 +96,7 @@ def test_inactive_staff_hidden_and_blocked(sched):
         sched.save_shift(a, MONDAY + timedelta(days=1), "9am", "5pm")
 
 
+@pytest.mark.sqlite_only
 def test_migration_from_v1_keeps_data(tmp_path):
     path = str(tmp_path / "old.db")
     conn = sqlite3.connect(path)
@@ -113,6 +112,7 @@ def test_migration_from_v1_keeps_data(tmp_path):
     ScheduleService(db).add_staff("Ana", "Cook")  # new tables exist
 
 
+@pytest.mark.sqlite_only
 def test_migration_v2_to_v3_keeps_shifts_with_zero_rate(tmp_path):
     path = str(tmp_path / "v2.db")
     conn = sqlite3.connect(path)

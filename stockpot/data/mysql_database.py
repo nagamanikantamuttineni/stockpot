@@ -1,0 +1,338 @@
+"""MySQL connection, schema creation, transactions and backup.
+
+MySQLDatabase offers the same methods as the SQLite Database class
+(initialize, connection, transaction, backup, close). The repositories call
+those methods and never need to know which database is underneath. This is
+the Adapter pattern: one interface, two implementations.
+
+The repositories' SQL was written for SQLite, so a small translation step
+covers the three differences that show up in it:
+  * placeholders: SQLite uses ?, the MySQL driver uses %s
+  * "COLLATE NOCASE" is SQLite-only. MySQL's default collation already
+    sorts and compares without caring about case, so it is just removed.
+  * results: SQLite rows act like dicts. Here they are turned into the same
+    shape, with MySQL's Decimal/date values converted to plain int/float/text.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Iterator, Sequence
+
+import mysql.connector
+
+from stockpot.data.schema import MYSQL_MIGRATIONS
+from stockpot.errors import DatabaseError
+
+log = logging.getLogger("stockpot")
+
+# Error numbers MySQL (3819) and MariaDB (4025) use for "CHECK constraint
+# failed". The driver reports these as a general DatabaseError, but SQLite
+# reports them as IntegrityError, which is what the repositories catch, so
+# they are re-raised as IntegrityError to keep both backends consistent.
+_CHECK_FAILED = {3819, 4025}
+
+_NOCASE = re.compile(r"\s+COLLATE\s+NOCASE", re.IGNORECASE)
+
+
+def translate(sql: str) -> str:
+    """Rewrite the SQLite-style SQL used in the repositories for MySQL.
+
+    Safe because no StockPot query has a literal ? or % inside its SQL text;
+    user values always travel separately as parameters.
+    """
+    return _NOCASE.sub("", sql).replace("?", "%s")
+
+
+def _plain(value: Any) -> Any:
+    """Convert MySQL-specific Python types into what SQLite would return."""
+    if isinstance(value, Decimal):  # SUM() over integers comes back as Decimal
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dt.datetime):  # must be checked before dt.date
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    return value
+
+
+class Row(dict):
+    """A result row usable as row["name"] or row[0], like sqlite3.Row."""
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+class Result:
+    """What execute() returns: fetchone/fetchall/lastrowid/rowcount."""
+
+    def __init__(self, rows: list[Row], lastrowid: int | None, rowcount: int) -> None:
+        self._rows = rows
+        self._next = 0
+        self.lastrowid = lastrowid
+        self.rowcount = rowcount
+
+    def fetchone(self) -> Row | None:
+        if self._next >= len(self._rows):
+            return None
+        self._next += 1
+        return self._rows[self._next - 1]
+
+    def fetchall(self) -> list[Row]:
+        rest = self._rows[self._next :]
+        self._next = len(self._rows)
+        return rest
+
+    def __iter__(self) -> Iterator[Row]:
+        return iter(self.fetchall())
+
+
+class MySQLConnection:
+    """Gives a mysql-connector connection the conn.execute(...) style of sqlite3."""
+
+    def __init__(self, raw: Any) -> None:
+        self.raw = raw
+        self.in_transaction = False
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> Result:
+        cur = self.raw.cursor()
+        try:
+            cur.execute(translate(sql), tuple(params) or None)
+            rows: list[Row] = []
+            if cur.description:  # only SELECTs return columns
+                names = cur.column_names
+                rows = [Row(zip(names, map(_plain, r))) for r in cur.fetchall()]
+            return Result(rows, cur.lastrowid, cur.rowcount)
+        except mysql.connector.Error as exc:
+            if exc.errno in _CHECK_FAILED:
+                raise mysql.connector.IntegrityError(
+                    msg=exc.msg, errno=exc.errno
+                ) from exc
+            raise
+        finally:
+            cur.close()
+
+
+def _statements(script: str) -> list[str]:
+    """Split a migration script into single statements.
+
+    The driver runs one statement per call, unlike sqlite3's executescript.
+    """
+    return [s.strip() for s in script.split(";") if s.strip()]
+
+
+def _explain(
+    exc: mysql.connector.Error, host: str, port: int, user: str, database: str
+) -> str:
+    """Turn common connection failures into advice a person can act on."""
+    if exc.errno == 2003:  # can't connect
+        return (
+            f"StockPot could not reach MySQL at {host}:{port}.\n\n"
+            "Is MySQL running? On a Mac, start it with:\n"
+            "brew services start mysql"
+        )
+    if exc.errno == 1045:  # access denied
+        return (
+            "MySQL rejected StockPot's user name or password.\n\n"
+            "Check mysql_user and mysql_password in StockPot's settings.json."
+        )
+    if exc.errno in (1044, 1049):  # no access to that database / it doesn't exist
+        return (
+            f"StockPot can't open the MySQL database '{database}'. Either it doesn't "
+            "exist yet or this user isn't allowed to use it.\n\n"
+            "In the mysql prompt (as root), run:\n"
+            f"CREATE DATABASE IF NOT EXISTS {database};\n"
+            f"GRANT ALL PRIVILEGES ON {database}.* TO '{user}'@'localhost';"
+        )
+    return f"The database could not be opened: {exc.msg}"
+
+
+def _find_mysqldump() -> str | None:
+    """Locate mysqldump even when the app was opened from Finder.
+
+    Apps opened from Finder don't get Terminal's PATH, so the usual
+    Homebrew and Oracle install locations are also checked.
+    """
+    for name in ("mysqldump", "mariadb-dump"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for path in (
+        "/opt/homebrew/bin/mysqldump",  # Homebrew on Apple silicon
+        "/usr/local/bin/mysqldump",  # Homebrew on Intel
+        "/usr/local/mysql/bin/mysqldump",  # Oracle's installer
+    ):
+        if os.access(path, os.X_OK):
+            return path
+    return None
+
+
+class MySQLDatabase:
+    """Owns the single MySQL connection."""
+
+    backup_suffix = ".sql"
+
+    def __init__(
+        self,
+        host: str = "localhost",
+        port: int = 3306,
+        user: str = "stockpot",
+        password: str = "",
+        database: str = "stockpot",
+    ) -> None:
+        self.host = host
+        self.port = int(port)
+        self.user = user
+        self.password = password
+        self.database = database
+        self.conn: MySQLConnection | None = None
+
+    def initialize(self) -> None:
+        """Connect, then create or upgrade the tables if needed."""
+        try:
+            raw = mysql.connector.connect(
+                host=self.host,
+                port=self.port,
+                user=self.user,
+                password=self.password,
+                database=self.database,
+                charset="utf8mb4",
+                autocommit=True,  # each statement saves itself unless in transaction()
+            )
+        except mysql.connector.Error as exc:
+            log.exception("connect failed")
+            raise DatabaseError(
+                _explain(exc, self.host, self.port, self.user, self.database)
+            ) from exc
+        self.conn = MySQLConnection(raw)
+        try:
+            self._migrate()
+        except mysql.connector.Error as exc:
+            log.exception("migration failed")
+            raise DatabaseError(f"The database tables could not be set up: {exc.msg}") from exc
+
+    def _migrate(self) -> None:
+        """Apply any migrations newer than the stored version.
+
+        SQLite keeps the version in PRAGMA user_version. MySQL has no such
+        thing, so a one-row schema_version table does the same job. MySQL
+        can't undo CREATE/ALTER TABLE with a rollback, which is why each
+        migration is recorded right after it finishes.
+        """
+        conn = self.conn
+        assert conn is not None
+        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INT NOT NULL)")
+        row = conn.execute("SELECT version FROM schema_version").fetchone()
+        if row is None:
+            conn.execute("INSERT INTO schema_version (version) VALUES (0)")
+            version = 0
+        else:
+            version = row["version"]
+        for target in sorted(MYSQL_MIGRATIONS):
+            if version < target:
+                for statement in _statements(MYSQL_MIGRATIONS[target]):
+                    conn.execute(statement)
+                conn.execute("UPDATE schema_version SET version = ?", (target,))
+                version = target
+
+    def schema_version(self) -> int:
+        """The schema version currently in the database."""
+        return self.connection.execute("SELECT version FROM schema_version").fetchone()[0]
+
+    @property
+    def connection(self) -> MySQLConnection:
+        """Return the open connection, reconnecting if MySQL dropped it.
+
+        MySQL closes connections that sit idle for 8 hours by default, so an
+        app left open overnight would otherwise fail on the next click.
+        Reconnecting is only safe between transactions, never in the middle.
+        """
+        if self.conn is None:
+            raise DatabaseError("Database is not initialized.")
+        if not self.conn.in_transaction:
+            try:
+                self.conn.raw.ping(reconnect=True, attempts=2, delay=1)
+            except mysql.connector.Error as exc:
+                raise DatabaseError(
+                    "StockPot lost its connection to MySQL. Is MySQL still running?"
+                ) from exc
+        return self.conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[MySQLConnection]:
+        """Commit on success; roll back on any exception."""
+        conn = self.connection
+        if conn.in_transaction:  # nested: join the outer transaction
+            yield conn
+            return
+        conn.raw.start_transaction()
+        conn.in_transaction = True
+        try:
+            yield conn
+        except BaseException:
+            conn.raw.rollback()
+            raise
+        else:
+            conn.raw.commit()
+        finally:
+            conn.in_transaction = False
+
+    def backup(self, dest_path: str) -> None:
+        """Export the whole database to a .sql file with mysqldump.
+
+        Restore it later with:  mysql -u stockpot -p stockpot < backup.sql
+        """
+        tool = _find_mysqldump()
+        if tool is None:
+            raise DatabaseError(
+                "Backups need the mysqldump tool, which comes with MySQL "
+                "(brew install mysql)."
+            )
+        # The password goes in a private temporary file, not on the command
+        # line, where any program on the Mac could read it from the process list.
+        fd, options = tempfile.mkstemp(suffix=".cnf")  # created readable by you only
+        try:
+            secret = self.password.replace("\\", "\\\\").replace('"', '\\"')
+            with os.fdopen(fd, "w") as f:
+                f.write(
+                    f'[client]\nhost={self.host}\nport={self.port}\n'
+                    f'user={self.user}\npassword="{secret}"\n'
+                )
+            Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [
+                    tool,
+                    f"--defaults-extra-file={options}",  # must be the first option
+                    "--single-transaction",  # consistent snapshot, no table locks
+                    "--no-tablespaces",  # otherwise needs the PROCESS privilege
+                    f"--result-file={dest_path}",
+                    self.database,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except subprocess.CalledProcessError as exc:
+            log.error("mysqldump failed: %s", exc.stderr)
+            raise DatabaseError(f"The backup could not be written.\n\n{exc.stderr.strip()}") from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.exception("backup failed")
+            raise DatabaseError("The backup could not be written.") from exc
+        finally:
+            os.unlink(options)
+
+    def close(self) -> None:
+        """Close the connection."""
+        if self.conn is not None:
+            self.conn.raw.close()
+            self.conn = None

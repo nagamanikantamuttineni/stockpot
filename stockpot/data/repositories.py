@@ -1,10 +1,13 @@
-"""Repositories: all SQL lives here. Every query uses ? placeholders."""
+"""Repositories: all SQL lives here. Every query uses ? placeholders.
+
+The same SQL runs on SQLite and MySQL. MySQLDatabase converts ? to %s
+and drops SQLite-only COLLATE NOCASE (see mysql_database.translate).
+"""
 from __future__ import annotations
 
-import sqlite3
-from typing import Optional
+from typing import Any, Optional
 
-from stockpot.data.database import Database
+from stockpot.data.database import INTEGRITY_ERRORS, Database
 from stockpot.errors import NotFoundError, ValidationError
 from stockpot.models import (
     Category,
@@ -23,8 +26,12 @@ _ING_SELECT = """
     LEFT JOIN supplier s ON s.supplier_id = i.supplier_id
 """
 
+# A result row: RowLike on SQLite, mysql_database.Row on MySQL.
+# Both are read the same way, as row["column_name"].
+RowLike = Any
 
-def _ing(row: sqlite3.Row) -> Ingredient:
+
+def _ing(row: RowLike) -> Ingredient:
     return Ingredient(
         ingredient_id=row["ingredient_id"],
         name=row["name"],
@@ -42,8 +49,9 @@ def _ing(row: sqlite3.Row) -> Ingredient:
     )
 
 
-def _unique(exc: sqlite3.IntegrityError, label: str, name: str) -> ValidationError:
-    if "UNIQUE" in str(exc):
+def _unique(exc: Exception, label: str, name: str) -> ValidationError:
+    # SQLite says "UNIQUE constraint failed"; MySQL says "Duplicate entry".
+    if "UNIQUE" in str(exc) or "Duplicate entry" in str(exc):
         return ValidationError(f"A {label} named '{name}' already exists.")
     return ValidationError(f"{label.capitalize()} could not be saved: {exc}")
 
@@ -77,7 +85,7 @@ class CategoryRepository:
                 return c.execute(
                     "INSERT INTO category (name) VALUES (?)", (name,)
                 ).lastrowid
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "category", name) from exc
 
     def rename(self, category_id: int, name: str) -> None:
@@ -88,7 +96,7 @@ class CategoryRepository:
                     "UPDATE category SET name = ? WHERE category_id = ?",
                     (name, category_id),
                 )
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "category", name) from exc
 
     def in_use(self, category_id: int) -> bool:
@@ -114,7 +122,7 @@ class SupplierRepository:
         self.db = db
 
     @staticmethod
-    def _s(r: sqlite3.Row) -> Supplier:
+    def _s(r: RowLike) -> Supplier:
         return Supplier(
             r["supplier_id"], r["name"], r["phone"], r["email"], r["notes"]
         )
@@ -144,7 +152,7 @@ class SupplierRepository:
                     "VALUES (?, ?, ?, ?)",
                     (s.name, s.phone, s.email, s.notes),
                 ).lastrowid
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "supplier", s.name) from exc
 
     def update(self, s: Supplier) -> None:
@@ -156,7 +164,7 @@ class SupplierRepository:
                     "WHERE supplier_id=?",
                     (s.name, s.phone, s.email, s.notes, s.supplier_id),
                 )
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "supplier", s.name) from exc
 
     def in_use(self, supplier_id: int) -> bool:
@@ -238,7 +246,7 @@ class IngredientRepository:
                         i.unit_cost_cents,
                     ),
                 ).lastrowid
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "ingredient", i.name) from exc
 
     def update(self, i: Ingredient) -> None:
@@ -260,7 +268,7 @@ class IngredientRepository:
                         i.ingredient_id,
                     ),
                 )
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "ingredient", i.name) from exc
 
     def set_active(self, ingredient_id: int, active: bool) -> None:
@@ -424,7 +432,7 @@ class TransactionRepository:
             "JOIN ingredient i ON i.ingredient_id = t.ingredient_id "
             "JOIN category c ON c.category_id = i.category_id "
             "WHERE t.txn_type = 'RECEIVE' AND t.txn_date LIKE ? "
-            "GROUP BY c.category_id ORDER BY s DESC, c.name",
+            "GROUP BY c.category_id, c.name ORDER BY s DESC, c.name",
             (month + "-%",),
         ).fetchall()
         return [(r["name"], int(r["s"])) for r in rows]
@@ -445,12 +453,24 @@ class BudgetRepository:
 
     def upsert(self, month: str, amount_cents: int) -> None:
         """Insert or update the month's budget."""
+        # "Update if it exists, otherwise insert", written as two plain steps.
+        # SQLite and MySQL each have a one-statement shortcut for this, but
+        # with different syntax (ON CONFLICT vs ON DUPLICATE KEY), and these
+        # two steps work the same on both.
         with self.db.transaction() as c:
-            c.execute(
-                "INSERT INTO monthly_budget (month, amount_cents) VALUES (?, ?) "
-                "ON CONFLICT(month) DO UPDATE SET amount_cents = excluded.amount_cents",
-                (month, amount_cents),
-            )
+            exists = c.execute(
+                "SELECT 1 FROM monthly_budget WHERE month = ?", (month,)
+            ).fetchone()
+            if exists:
+                c.execute(
+                    "UPDATE monthly_budget SET amount_cents = ? WHERE month = ?",
+                    (amount_cents, month),
+                )
+            else:
+                c.execute(
+                    "INSERT INTO monthly_budget (month, amount_cents) VALUES (?, ?)",
+                    (month, amount_cents),
+                )
 
 
 class StaffRepository:
@@ -460,7 +480,7 @@ class StaffRepository:
         self.db = db
 
     @staticmethod
-    def _s(r: sqlite3.Row) -> Staff:
+    def _s(r: RowLike) -> Staff:
         return Staff(
             r["staff_id"], r["name"], r["role"], bool(r["is_active"]),
             r["hourly_rate_cents"],
@@ -491,7 +511,7 @@ class StaffRepository:
                     "INSERT INTO staff (name, role, hourly_rate_cents) VALUES (?, ?, ?)",
                     (name, role, rate_cents),
                 ).lastrowid
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "staff member", name) from exc
 
     def update(self, staff_id: int, name: str, role: str, rate_cents: int) -> None:
@@ -503,7 +523,7 @@ class StaffRepository:
                     "WHERE staff_id = ?",
                     (name, role, rate_cents, staff_id),
                 )
-        except sqlite3.IntegrityError as exc:
+        except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "staff member", name) from exc
 
     def set_active(self, staff_id: int, active: bool) -> None:
@@ -522,7 +542,7 @@ class ShiftRepository:
         self.db = db
 
     @staticmethod
-    def _s(r: sqlite3.Row) -> Shift:
+    def _s(r: RowLike) -> Shift:
         return Shift(
             r["shift_id"], r["staff_id"], r["shift_date"], r["start_time"],
             r["end_time"], r["note"] or "", r["hourly_rate_cents"],
@@ -549,15 +569,24 @@ class ShiftRepository:
         self, staff_id: int, day: str, start: str, end: str, note: str, rate_cents: int
     ) -> int:
         """Insert the shift, or replace the person's shift for that day."""
+        # Update-or-insert in two portable steps (see BudgetRepository.upsert).
         with self.db.transaction() as c:
-            c.execute(
-                "INSERT INTO shift (staff_id, shift_date, start_time, end_time, note, "
-                "hourly_rate_cents) VALUES (?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(staff_id, shift_date) DO UPDATE SET "
-                "start_time = excluded.start_time, end_time = excluded.end_time, "
-                "note = excluded.note, hourly_rate_cents = excluded.hourly_rate_cents",
-                (staff_id, day, start, end, note, rate_cents),
-            )
+            exists = c.execute(
+                "SELECT 1 FROM shift WHERE staff_id = ? AND shift_date = ?",
+                (staff_id, day),
+            ).fetchone()
+            if exists:
+                c.execute(
+                    "UPDATE shift SET start_time = ?, end_time = ?, note = ?, "
+                    "hourly_rate_cents = ? WHERE staff_id = ? AND shift_date = ?",
+                    (start, end, note, rate_cents, staff_id, day),
+                )
+            else:
+                c.execute(
+                    "INSERT INTO shift (staff_id, shift_date, start_time, end_time, "
+                    "note, hourly_rate_cents) VALUES (?, ?, ?, ?, ?, ?)",
+                    (staff_id, day, start, end, note, rate_cents),
+                )
             return c.execute(
                 "SELECT shift_id FROM shift WHERE staff_id = ? AND shift_date = ?",
                 (staff_id, day),
