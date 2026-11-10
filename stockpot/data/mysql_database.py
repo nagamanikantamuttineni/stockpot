@@ -176,6 +176,17 @@ def _find_mysqldump() -> str | None:
     return None
 
 
+def _supports(tool: str, option: str) -> bool:
+    """True if this mysqldump lists the option in its --help text."""
+    try:
+        out = subprocess.run(
+            [tool, "--help"], capture_output=True, text=True, timeout=20
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return option in out
+
+
 class MySQLDatabase:
     """Owns the single MySQL connection."""
 
@@ -309,6 +320,12 @@ class MySQLDatabase:
                 )
             Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
 
+            # MySQL's mysqldump writes a "SET @@GLOBAL.GTID_PURGED" line by
+            # default. That is replication bookkeeping, and it makes restoring
+            # onto the same server fail, so it is turned off. MariaDB's
+            # mysqldump has no such option, hence the check first.
+            extra = ["--set-gtid-purged=OFF"] if _supports(tool, "--set-gtid-purged") else []
+
             def dump(consistency: str) -> None:
                 subprocess.run(
                     [
@@ -316,6 +333,7 @@ class MySQLDatabase:
                         f"--defaults-extra-file={options}",  # must be the first option
                         consistency,
                         "--no-tablespaces",  # otherwise needs the PROCESS privilege
+                        *extra,
                         f"--result-file={dest_path}",
                         self.database,
                     ],
