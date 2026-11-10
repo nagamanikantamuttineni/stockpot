@@ -308,20 +308,36 @@ class MySQLDatabase:
                     f'user={self.user}\npassword="{secret}"\n'
                 )
             Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                [
-                    tool,
-                    f"--defaults-extra-file={options}",  # must be the first option
-                    "--single-transaction",  # consistent snapshot, no table locks
-                    "--no-tablespaces",  # otherwise needs the PROCESS privilege
-                    f"--result-file={dest_path}",
-                    self.database,
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+
+            def dump(consistency: str) -> None:
+                subprocess.run(
+                    [
+                        tool,
+                        f"--defaults-extra-file={options}",  # must be the first option
+                        consistency,
+                        "--no-tablespaces",  # otherwise needs the PROCESS privilege
+                        f"--result-file={dest_path}",
+                        self.database,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+
+            try:
+                # Best option: copy from a snapshot without blocking anything.
+                dump("--single-transaction")
+            except subprocess.CalledProcessError as exc:
+                # Newer MySQL versions want the FLUSH_TABLES privilege for the
+                # snapshot method, and the stockpot user deliberately doesn't
+                # have it (least privilege). Locking the tables for the second
+                # or two the copy takes needs no extra privilege and is just as
+                # safe here, because StockPot waits while the backup runs.
+                if "FLUSH_TABLES" not in exc.stderr and "RELOAD" not in exc.stderr:
+                    raise
+                log.info("snapshot backup not permitted, using table locks")
+                dump("--lock-tables")
         except subprocess.CalledProcessError as exc:
             log.error("mysqldump failed: %s", exc.stderr)
             raise DatabaseError(f"The backup could not be written.\n\n{exc.stderr.strip()}") from exc
