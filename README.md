@@ -27,22 +27,62 @@ Also: **File → Load sample data** fills the app with clearly fake demo data, a
 ![Expenses](docs/screenshots/expenses.png)
 ![History](docs/screenshots/history.png)
 
-## Run it
+## Get StockPot (no setup needed)
 
-StockPot runs on **Windows 10/11** and **macOS**. You need Python 3.10 or newer with Tkinter (the installers from [python.org](https://www.python.org/downloads/) include it). On Windows, tick **"Add python.exe to PATH"** in the installer.
+Download it from this repository's **[Releases](../../releases/latest)** page. You don't need Python, MySQL or any commands.
 
-**The easy way:** set up MySQL first (next section), then double-click the launcher for your system:
+**Windows**
+1. Download **StockPot-Windows.exe**.
+2. Double-click it. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**. This happens because the app isn't signed by a paid certificate.
+3. On the welcome screen, keep **On this computer** selected and click **Start StockPot**.
 
-| System | Double-click |
+**Mac** (Apple silicon: M1 or newer)
+1. Download **StockPot-Mac.zip** and double-click it to unzip. Drag **StockPot** into **Applications**.
+2. The first time, right-click StockPot and choose **Open**, then **Open** again. If macOS still refuses, go to **System Settings → Privacy & Security** and click **Open Anyway**. This is only needed once.
+3. On the welcome screen, keep **On this computer** selected and click **Start StockPot**.
+
+That's it. Choose **File → Load sample data** to try it with demo data.
+
+Your data is saved in one file in StockPot's data folder:
+
+| System | Data folder |
 |---|---|
-| Windows | `run_windows.bat` |
-| Mac | `run_mac.command` (the first time, right-click it and choose **Open**, because macOS asks before running downloaded scripts) |
+| Windows | `%LOCALAPPDATA%\StockPot` (usually `C:\Users\<you>\AppData\Local\StockPot`) |
+| Mac | `~/.stockpot` |
 
-The first run creates a private Python environment in the folder and installs what StockPot needs. That takes about a minute. Later runs start straight away.
+Use **File → Back up database...** now and then to save a copy somewhere safe.
 
-**Or from a terminal:**
+## Optional: keep the data in MySQL
 
-Mac (Terminal):
+StockPot can also store its data on a MySQL server, for example if you already run one. On the welcome screen (or later via **File → Where data is kept...**), choose **A MySQL server** and fill in the details. StockPot tests the connection before saving, and tells you what's wrong if it can't connect.
+
+To set up a MySQL server for StockPot:
+
+- **Mac:** `brew install mysql`, then `brew services start mysql`, then `mysql -u root`.
+- **Windows:** install **MySQL Installer** from [dev.mysql.com/downloads/installer](https://dev.mysql.com/downloads/installer/) (choose **Server only**, keep port 3306, set a root password). Then open **MySQL Command Line Client** from the Start menu.
+
+At the `mysql>` prompt:
+
+```sql
+CREATE DATABASE stockpot;
+CREATE USER 'stockpot'@'localhost' IDENTIFIED BY 'choose-a-password';
+GRANT ALL PRIVILEGES ON stockpot.* TO 'stockpot'@'localhost';
+EXIT;
+```
+
+Then enter that user name and password on StockPot's welcome screen.
+
+Backups on MySQL use the `mysqldump` tool that comes with MySQL. StockPot finds it in the usual install folders on both systems.
+
+Switching between "On this computer" and MySQL doesn't move existing data. To copy older local data into an empty MySQL database once, run `python copy_sqlite_to_mysql.py` from the source code (see below).
+
+## For developers: run from source
+
+You need Python 3.10 or newer with Tkinter (the python.org installers include it; on Windows tick **"Add python.exe to PATH"**).
+
+The quickest way: double-click **`run_windows.bat`** (Windows) or **`run_mac.command`** (Mac; the first time, right-click → **Open**). The first run sets up a private Python environment in the folder, which takes about a minute.
+
+Or from a terminal. Mac (Terminal):
 
 ```
 git clone https://github.com/nagamanikantamuttineni/stockpot.git
@@ -64,56 +104,18 @@ pip install -r requirements.txt
 python main.py
 ```
 
-If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again. (In Command Prompt, use `.venv\Scripts\activate.bat` instead.)
+If PowerShell says running scripts is disabled, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then activate again.
 
-On first launch StockPot creates its data folder and its tables in MySQL. The data folder is:
+## Publish a new version
 
-| System | Data folder |
-|---|---|
-| Mac | `~/.stockpot` |
-| Windows | `%LOCALAPPDATA%\StockPot` (usually `C:\Users\<you>\AppData\Local\StockPot`) |
-
-Choose **File → Load sample data** to try it with demo data.
-
-## Set up the database (MySQL)
-
-StockPot stores its data in MySQL, running on your own computer. This is a one-time setup.
-
-**Mac:**
+The downloadable apps are built automatically by GitHub (see `.github/workflows/build-apps.yml`), on GitHub's own Windows and Mac computers. To publish:
 
 ```
-brew install mysql
-brew services start mysql
-mysql -u root
+git tag v1.1
+git push origin v1.1
 ```
 
-**Windows:**
-
-1. Download **MySQL Installer** from [dev.mysql.com/downloads/installer](https://dev.mysql.com/downloads/installer/) and run it.
-2. Choose **Server only** (or **Custom** with MySQL Server). Keep the default port **3306**, set a root password, and leave **"Start the MySQL Server at System Startup"** ticked.
-3. Open **MySQL Command Line Client** from the Start menu and type the root password. (Or, in PowerShell: `& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u root -p`. Change `8.4` to your version.)
-
-Then, on either system, at the `mysql>` prompt:
-
-```sql
-CREATE DATABASE stockpot;
-CREATE USER 'stockpot'@'localhost' IDENTIFIED BY 'choose-a-password';
-GRANT ALL PRIVILEGES ON stockpot.* TO 'stockpot'@'localhost';
-EXIT;
-```
-
-Then put that password in StockPot's settings file. Run StockPot once so the file exists, open `settings.json` in the data folder, and set `"mysql_password"`:
-
-- Mac: `open -e ~/.stockpot/settings.json`
-- Windows: `notepad "$env:LOCALAPPDATA\StockPot\settings.json"` in PowerShell (or paste `%LOCALAPPDATA%\StockPot` into File Explorer's address bar)
-
-On a Mac, StockPot makes this file readable only by your account. On Windows, the AppData folder is already private to your Windows account.
-
-**Backups** (**File → Back up database...**) use MySQL's `mysqldump` tool. StockPot finds it in the usual install folders on both systems, so you don't need to change PATH.
-
-**Prefer no server?** Set `"db_backend": "sqlite"` in the same file and StockPot keeps everything in the single file `stockpot.db` in the data folder instead.
-
-**Moving from an older SQLite version?** Run `python copy_sqlite_to_mysql.py` once. It copies your existing data into an empty MySQL database and leaves the SQLite file untouched.
+After a few minutes, the **Releases** page has the new **StockPot-Windows.exe** and **StockPot-Mac.zip**. To build one by hand on your own computer instead: `pip install pyinstaller`, then `python build_app.py`. The result is in `dist/`.
 
 ## Run the tests
 
@@ -162,7 +164,7 @@ Decisions worth knowing about:
 - **Wages are derived from scheduled shifts.** Each shift keeps the hourly rate it was scheduled at, so changing someone's pay never rewrites past weeks.
 - **Supply spending is derived from recorded deliveries.** There is no second place to type the same number.
 - **The database has a version number and ordered migrations,** so updating the app keeps your existing data.
-- **MySQL and SQLite sit behind the same interface.** `MySQLDatabase` and `Database` offer the same methods (the Adapter pattern), so services and repositories don't know which one they are using. `main.py` picks one from `settings.json`.
+- **MySQL and SQLite sit behind the same interface.** `MySQLDatabase` and `Database` offer the same methods (the Adapter pattern), so services and repositories don't know which one they are using. `stockpot/data/factory.py` picks one from the settings the welcome screen saves.
 - **Bad input is rejected with a plain message.** Negative numbers, text where a number belongs, impossible times, duplicates and absurdly large values never reach the database.
 
 ## Known limits
@@ -170,7 +172,7 @@ Decisions worth knowing about:
 - One user at a time. MySQL could serve several people, but StockPot has no logins or roles yet.
 - Desktop only. There is no phone or web version.
 - No login. Anyone who can open the app can see and change the data.
-- Restoring a backup is manual. A MySQL backup is a `.sql` file: close StockPot and, on a fresh, empty `stockpot` database, run `mysql -u stockpot -p stockpot -e "source path/to/backup.sql"`. That command works in Terminal, Command Prompt and PowerShell alike (PowerShell doesn't support `< backup.sql`). On SQLite, replace `stockpot.db` in the data folder with the backup file.
+- Restoring a backup is manual. A MySQL backup is a `.sql` file: close StockPot and, on a fresh, empty `stockpot` database, run `mysql -u stockpot -p stockpot -e "source path/to/backup.sql"`. That command works in Terminal, Command Prompt and PowerShell alike (PowerShell doesn't support `< backup.sql`). For data kept on this computer, close StockPot and replace `stockpot.db` in the data folder with the backup file.
 
 ## Project layout
 
@@ -178,9 +180,11 @@ Decisions worth knowing about:
 main.py                 Start-up
 run_windows.bat         Double-click launcher for Windows (sets itself up on first run)
 run_mac.command         Double-click launcher for Mac
+build_app.py            Builds the downloadable app (PyInstaller)
+.github/workflows/      GitHub builds the Windows and Mac apps when you push a version tag
 stockpot/data/          Database (SQLite + MySQL), schema, migrations, repositories
 stockpot/services/      Inventory, schedule, expenses, reports
-stockpot/ui/            Tabs, dialogs, theme
+stockpot/ui/            Tabs, dialogs, theme, welcome screen
 stockpot/system.py      The few Windows/Mac differences, in one place
 stockpot/sample_data.py Demo data used by File > Load sample data
 tests/                  pytest suite (conftest.py picks SQLite or MySQL)

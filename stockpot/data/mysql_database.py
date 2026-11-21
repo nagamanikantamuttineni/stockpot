@@ -136,15 +136,21 @@ def _explain(
 ) -> str:
     """Turn common connection failures into advice a person can act on."""
     if exc.errno == 2003:  # can't connect
+        start = (
+            "On Windows, open the Services app and start the service named MySQL "
+            "(for example MySQL84)."
+            if IS_WINDOWS
+            else "On a Mac, start it with:\nbrew services start mysql"
+        )
         return (
             f"StockPot could not reach MySQL at {host}:{port}.\n\n"
-            "Is MySQL running? On a Mac, start it with:\n"
-            "brew services start mysql"
+            f"Is MySQL running? {start}\n\n"
+            "Or choose \"On this computer\" to use StockPot without MySQL."
         )
     if exc.errno == 1045:  # access denied
         return (
             "MySQL rejected StockPot's user name or password.\n\n"
-            "Check mysql_user and mysql_password in StockPot's settings.json."
+            "Check the user name and password."
         )
     if exc.errno in (1044, 1049):  # no access to that database / it doesn't exist
         return (

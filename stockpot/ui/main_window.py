@@ -30,9 +30,11 @@ class MainWindow(tk.Tk):
         expenses: ExpenseService,
         reports: ReportService,
         geometry: str = "1100x760",
+        settings=None,
     ) -> None:
         super().__init__()
         self.inv, self.sched, self.expenses, self.reports = inv, sched, expenses, reports
+        self.settings = settings  # None in tests; then the storage menu item is hidden
         self.title("StockPot")
         self.geometry(geometry)
         self.minsize(960, 620)
@@ -42,6 +44,8 @@ class MainWindow(tk.Tk):
         file_menu = tk.Menu(menu, tearoff=0)
         file_menu.add_command(label="Load sample data", command=self.load_sample)
         file_menu.add_command(label="Back up database...", command=self.backup)
+        if settings is not None:
+            file_menu.add_command(label="Where data is kept...", command=self.change_storage)
         file_menu.add_separator()
         file_menu.add_command(label=system.QUIT_LABEL, command=self.destroy)
         menu.add_cascade(label="File", menu=file_menu)
@@ -107,6 +111,15 @@ class MainWindow(tk.Tk):
             messagebox.showerror("StockPot", str(exc))
             return
         messagebox.showinfo("Backup saved", f"Your data was copied to:\n{path}")
+
+    def change_storage(self) -> None:
+        """Let the user switch between this computer and a MySQL server."""
+        from stockpot.ui.setup_window import StorageDialog
+
+        if StorageDialog(self, self.settings).show():
+            messagebox.showinfo(
+                "Saved", "Close and reopen StockPot to start using the new location."
+            )
 
     def load_sample(self) -> None:
         """Insert clearly fake demo data."""

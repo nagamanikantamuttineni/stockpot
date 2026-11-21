@@ -19,9 +19,10 @@ def data_folder() -> Path:
 class Settings:
     """User-adjustable settings with the documented defaults."""
 
-    # Which database to use: "mysql" (default) or "sqlite" (a local file,
-    # no server needed). The mysql_* values are only used for MySQL.
-    db_backend: str = "mysql"
+    # Which database to use: "sqlite" (a file on this computer, nothing to
+    # install; the default for new users) or "mysql" (a MySQL server).
+    # The mysql_* values are only used for MySQL.
+    db_backend: str = "sqlite"
     mysql_host: str = "localhost"
     mysql_port: int = 3306
     mysql_user: str = "stockpot"
@@ -34,6 +35,9 @@ class Settings:
     budget_warning_pct: int = 80
     window_geometry: str = "1280x720"
     last_backup: str = ""
+    # False until the person has picked where to keep data on the welcome
+    # screen. While False, StockPot shows the welcome screen at start-up.
+    setup_complete: bool = False
 
     @classmethod
     def load(cls, folder: Path | None = None) -> "Settings":
@@ -48,6 +52,10 @@ class Settings:
                 for key, value in raw.items():
                     if hasattr(settings, key):
                         setattr(settings, key, value)
+                # A settings file from before the welcome screen existed
+                # belongs to someone already set up, so don't ask them again.
+                if "setup_complete" not in raw:
+                    settings.setup_complete = True
             except (OSError, json.JSONDecodeError):
                 pass
         if not settings.db_path:
