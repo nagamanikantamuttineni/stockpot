@@ -31,6 +31,7 @@ import mysql.connector
 
 from stockpot.data.schema import MYSQL_MIGRATIONS
 from stockpot.errors import DatabaseError
+from stockpot.system import IS_WINDOWS, hidden_console_flags
 
 log = logging.getLogger("stockpot")
 
@@ -157,30 +158,58 @@ def _explain(
 
 
 def _find_mysqldump() -> str | None:
-    """Locate mysqldump even when the app was opened from Finder.
+    """Locate mysqldump on a Mac or on Windows.
 
-    Apps opened from Finder don't get Terminal's PATH, so the usual
-    Homebrew and Oracle install locations are also checked.
+    First the PATH is searched (on Windows, shutil.which adds ".exe" by
+    itself). That isn't enough: apps opened from Finder don't get
+    Terminal's PATH, and the Windows MySQL installer doesn't add itself
+    to PATH at all. So the usual install folders are checked too.
     """
     for name in ("mysqldump", "mariadb-dump"):
         found = shutil.which(name)
         if found:
             return found
-    for path in (
-        "/opt/homebrew/bin/mysqldump",  # Homebrew on Apple silicon
-        "/usr/local/bin/mysqldump",  # Homebrew on Intel
-        "/usr/local/mysql/bin/mysqldump",  # Oracle's installer
-    ):
-        if os.access(path, os.X_OK):
+    for path in _install_locations():
+        if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return None
+
+
+def _install_locations() -> list[str]:
+    """Where MySQL's installers usually put mysqldump on this system."""
+    if not IS_WINDOWS:
+        return [
+            "/opt/homebrew/bin/mysqldump",  # Homebrew on Apple silicon
+            "/usr/local/bin/mysqldump",  # Homebrew on Intel
+            "/usr/local/mysql/bin/mysqldump",  # Oracle's installer
+        ]
+    # Windows: C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe and
+    # similar. The version number in the folder name varies, so search for
+    # it and try the newest version first.
+    found: list[str] = []
+    roots = {os.environ.get(v) for v in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")}
+    for root in sorted(r for r in roots if r):
+        for pattern in ("MySQL/MySQL Server */bin/mysqldump.exe",
+                        "MariaDB */bin/mysqldump.exe",
+                        "MariaDB */bin/mariadb-dump.exe"):  # fmt: skip
+            found.extend(sorted((str(x) for x in Path(root).glob(pattern)), reverse=True))
+    return found
+
+
+def _install_hint() -> str:
+    """How to get mysqldump, in this system's terms."""
+    if IS_WINDOWS:
+        return ("Install MySQL Server from dev.mysql.com/downloads/installer "
+                "(it includes mysqldump), then try again.")  # fmt: skip
+    return "It comes with MySQL (brew install mysql)."
 
 
 def _supports(tool: str, option: str) -> bool:
     """True if this mysqldump lists the option in its --help text."""
     try:
         out = subprocess.run(
-            [tool, "--help"], capture_output=True, text=True, timeout=20
+            [tool, "--help"], capture_output=True, text=True, timeout=20,
+            creationflags=hidden_console_flags(),
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return False
@@ -304,16 +333,13 @@ class MySQLDatabase:
         """
         tool = _find_mysqldump()
         if tool is None:
-            raise DatabaseError(
-                "Backups need the mysqldump tool, which comes with MySQL "
-                "(brew install mysql)."
-            )
+            raise DatabaseError(f"Backups need the mysqldump tool. {_install_hint()}")
         # The password goes in a private temporary file, not on the command
-        # line, where any program on the Mac could read it from the process list.
+        # line, where any other program could read it from the process list.
         fd, options = tempfile.mkstemp(suffix=".cnf")  # created readable by you only
         try:
             secret = self.password.replace("\\", "\\\\").replace('"', '\\"')
-            with os.fdopen(fd, "w") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(
                     f'[client]\nhost={self.host}\nport={self.port}\n'
                     f'user={self.user}\npassword="{secret}"\n'
@@ -341,6 +367,7 @@ class MySQLDatabase:
                     capture_output=True,
                     text=True,
                     timeout=120,
+                    creationflags=hidden_console_flags(),  # no console flash on Windows
                 )
 
             try:

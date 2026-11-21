@@ -11,6 +11,7 @@ from stockpot.services.inventory_service import InventoryService
 from stockpot.services.expense_service import ExpenseService
 from stockpot.services.report_service import ReportService
 from stockpot.services.schedule_service import ScheduleService
+from stockpot import system
 from stockpot.ui import theme
 from stockpot.ui.expenses_tab import ExpensesTab
 from stockpot.ui.history_tab import HistoryTab
@@ -42,7 +43,7 @@ class MainWindow(tk.Tk):
         file_menu.add_command(label="Load sample data", command=self.load_sample)
         file_menu.add_command(label="Back up database...", command=self.backup)
         file_menu.add_separator()
-        file_menu.add_command(label="Quit", command=self.destroy)
+        file_menu.add_command(label=system.QUIT_LABEL, command=self.destroy)
         menu.add_cascade(label="File", menu=file_menu)
         self.config(menu=menu)
 

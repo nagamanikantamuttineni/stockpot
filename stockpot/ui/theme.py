@@ -29,7 +29,14 @@ BLUE_TINT = "#E0EBF6"
 AMBER_TINT = "#FBEFCF"
 AMBER_INK = "#7D5200"
 
-_FONT_CHOICES = ["SF Pro Text", "Helvetica Neue", "Segoe UI", "DejaVu Sans"]
+# Each system's own interface font first, so StockPot looks native on both.
+# (Some Windows PCs have Helvetica Neue installed by other software, so
+# Windows checks Segoe UI before it.)
+_FONT_CHOICES = (
+    ["Segoe UI", "SF Pro Text", "Helvetica Neue", "DejaVu Sans"]
+    if sys.platform.startswith("win")
+    else ["SF Pro Text", "Helvetica Neue", "Segoe UI", "DejaVu Sans"]
+)
 
 
 def _pick_family() -> str:

@@ -13,6 +13,7 @@ from stockpot.services.inventory_service import InventoryService
 from stockpot.services.periods import PERIODS, period_range
 from stockpot.services.report_service import ReportService
 from stockpot.ui import theme
+from stockpot.system import MULTI_SELECT_KEY
 
 TYPES = {"All types": None, "Deliveries": "RECEIVE", "Use": "USE",
          "Waste": "WASTE", "Adjustments": "ADJUST"}  # fmt: skip
@@ -73,7 +74,7 @@ class HistoryTab(ttk.Frame):
         self.delete_btn.state(["disabled"])
         self.clear_btn = ttk.Button(actions, text="Clear all history", command=self.clear_all)
         self.clear_btn.pack(side="left", padx=4)
-        ttk.Label(actions, text="Hold Shift or Command to select several rows.",
+        ttk.Label(actions, text=f"Hold Shift or {MULTI_SELECT_KEY} to select several rows.",
                   style="Muted.TLabel").pack(side="left", padx=12)  # fmt: skip
         self.csv_btn = ttk.Button(actions, text="Export CSV", command=self.export_csv)
         self.csv_btn.pack(side="right")
@@ -135,7 +136,7 @@ class HistoryTab(ttk.Frame):
         self.delete_btn.state(["!disabled"] if self.tree.selection() else ["disabled"])
 
     def delete_selected(self) -> None:
-        """Erase the highlighted log entries (hold Shift or Command to pick several)."""
+        """Erase the highlighted log entries (hold Shift or Ctrl/Command to pick several)."""
         picked = [self._rows[int(i)] for i in self.tree.selection()]
         if not picked:
             return

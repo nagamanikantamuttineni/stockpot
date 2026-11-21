@@ -7,6 +7,7 @@ from stockpot.services.expense_service import ExpenseService
 from stockpot.services.report_service import ReportService
 from stockpot.services.schedule_service import ScheduleService
 from stockpot.settings import Settings
+from stockpot.system import TERMINAL_NAME, make_text_sharp
 
 
 def make_database(settings: Settings):
@@ -26,7 +27,7 @@ def make_database(settings: Settings):
         from stockpot.data.mysql_database import MySQLDatabase
     except ImportError as exc:
         raise DatabaseError(
-            "The MySQL driver is not installed. In Terminal, run:\n"
+            f"The MySQL driver is not installed. In {TERMINAL_NAME}, run:\n"
             "pip install mysql-connector-python"
         ) from exc
     return MySQLDatabase(
@@ -40,6 +41,7 @@ def make_database(settings: Settings):
 
 def main() -> None:
     """Start the application."""
+    make_text_sharp()  # Windows only: keeps text crisp on high-resolution screens
     settings = Settings.load()
     try:
         db = make_database(settings)
