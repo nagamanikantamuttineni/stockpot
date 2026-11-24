@@ -13,12 +13,12 @@ from stockpot.ui import theme
 from stockpot.ui.dialogs import AddToOrderDialog, MovementDialog, OrderLineDialog
 
 COLUMNS = [
-    ("item", "Supplier / ingredient", 240, "w"),
+    ("item", "Supplier / ingredient", 220, "w"),
     ("on_hand", "On hand", 85, "e"),
     ("reorder", "Reorder at", 95, "e"),
     ("order", "Order", 95, "e"),
     ("cost", "Unit cost", 85, "e"),
-    ("total", "Estimated cost", 115, "e"),
+    ("total", "Estimated cost", 135, "e"),
     ("other", "Other supplier", 250, "w"),
 ]
 EDITED = "✎ "  # marks lines the manager changed
