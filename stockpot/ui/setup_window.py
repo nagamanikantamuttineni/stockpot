@@ -38,6 +38,7 @@ class StorageForm(ttk.Frame):
     ) -> None:
         super().__init__(parent, padding=(24, 20, 24, 20))
         self.settings, self.on_done = settings, on_done
+        self.first_run = first_run
         self.choice = tk.StringVar(value=settings.db_backend if settings.setup_complete else LOCAL)
 
         ttk.Label(self, text="Where should StockPot keep your data?",
@@ -120,16 +121,29 @@ class StorageForm(ttk.Frame):
                 self.show_error("Fill in the user name and the database name.")
                 return
 
+        # From the File menu, saving the same choice again changes nothing,
+        # so just close instead of testing a connection that's already open.
+        fields = ("db_backend", "mysql_host", "mysql_port", "mysql_user",
+                  "mysql_password", "mysql_database")  # fmt: skip
+        if not self.first_run and all(
+            getattr(new, f) == getattr(self.settings, f) for f in fields
+        ):
+            self.on_done(False)
+            return
+
         # Try it before saving, so a typo is caught here and not at the next start.
+        top = self.winfo_toplevel()
         self.ok_btn.state(["disabled"])
         self.error.config(text="Connecting..." if new.db_backend == MYSQL else "")
-        self.update_idletasks()
+        top.config(cursor="watch")
+        self.update()  # draw "Connecting..." before the wait starts
         try:
             open_database(new).close()
         except DatabaseError as exc:
             self.show_error(str(exc))
             return
         finally:
+            top.config(cursor="")
             self.ok_btn.state(["!disabled"])
 
         for key, value in vars(new).items():

@@ -42,10 +42,16 @@ class MainWindow(tk.Tk):
 
         menu = tk.Menu(self)
         file_menu = tk.Menu(menu, tearoff=0)
-        file_menu.add_command(label="Load sample data", command=self.load_sample)
-        file_menu.add_command(label="Back up database...", command=self.backup)
+        # On a Mac, opening a window that waits for an answer while the menu
+        # is still closing can freeze the app (spinning cursor). Starting each
+        # menu action a moment later, once the menu has closed, avoids that.
+        def later(action):
+            return lambda: self.after(50, action)
+
+        file_menu.add_command(label="Load sample data", command=later(self.load_sample))
+        file_menu.add_command(label="Back up database...", command=later(self.backup))
         if settings is not None:
-            file_menu.add_command(label="Where data is kept...", command=self.change_storage)
+            file_menu.add_command(label="Where data is kept...", command=later(self.change_storage))
         file_menu.add_separator()
         file_menu.add_command(label=system.QUIT_LABEL, command=self.destroy)
         menu.add_cascade(label="File", menu=file_menu)

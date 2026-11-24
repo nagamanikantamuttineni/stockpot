@@ -48,3 +48,21 @@ def test_unknown_backend_gives_plain_message(tmp_path):
     s.db_backend = "oracle"
     with pytest.raises(DatabaseError, match="Unknown db_backend"):
         open_database(s)
+
+
+def test_silent_server_times_out_with_plain_message():
+    """A server that accepts but never answers must not freeze StockPot."""
+    import socket
+    import threading
+    import time
+
+    md = pytest.importorskip("stockpot.data.mysql_database")
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+    threading.Thread(target=lambda: [srv.accept() for _ in range(3)], daemon=True).start()
+    start = time.time()
+    with pytest.raises(DatabaseError, match="could not reach MySQL"):
+        md.MySQLDatabase(host="127.0.0.1", port=srv.getsockname()[1]).initialize()
+    assert time.time() - start < 10
+    srv.close()

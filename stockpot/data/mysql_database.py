@@ -135,7 +135,9 @@ def _explain(
     exc: mysql.connector.Error, host: str, port: int, user: str, database: str
 ) -> str:
     """Turn common connection failures into advice a person can act on."""
-    if exc.errno == 2003:  # can't connect
+    # 2003: nothing answered at that address. 2013/3024 or a timeout error:
+    # something answered but never finished saying hello (connection_timeout).
+    if exc.errno in (2003, 2013, 3024) or "Timeout" in type(exc).__name__:
         start = (
             "On Windows, open the Services app and start the service named MySQL "
             "(for example MySQL84)."
@@ -253,6 +255,7 @@ class MySQLDatabase:
                 database=self.database,
                 charset="utf8mb4",
                 autocommit=True,  # each statement saves itself unless in transaction()
+                connection_timeout=5,  # give up after 5 s instead of hanging
             )
         except mysql.connector.Error as exc:
             log.exception("connect failed")
