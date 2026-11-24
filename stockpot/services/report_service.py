@@ -47,14 +47,16 @@ class ReportService:
             w = csv.writer(f)
             w.writerow(
                 ["Supplier", "Ingredient", "Unit", "On Hand", "Reorder Level",
-                 "Par Level", "Suggested Qty", "Unit Cost", "Est. Cost", "Supplier Contact"]
+                 "Par Level", "Suggested Qty", "Unit Cost", "Est. Cost", "Supplier Contact",
+                 "Changed By You"]
             )  # fmt: skip
             for l in lines:
                 w.writerow(
                     [l.supplier, l.ingredient, l.unit, f"{l.on_hand:.2f}",
                      f"{l.reorder_level:.2f}", f"{l.par_level:.2f}",
                      f"{l.suggested_qty:.2f}", fmt(l.unit_cost_cents),
-                     fmt(l.estimated_cost_cents), l.supplier_contact]
+                     fmt(l.estimated_cost_cents), l.supplier_contact,
+                     "Yes" if l.edited else ""]
                 )  # fmt: skip
         return len(lines)
 

@@ -10,16 +10,18 @@ from stockpot.money import fmt
 from stockpot.services.inventory_service import InventoryService
 from stockpot.services.report_service import ReportService
 from stockpot.ui import theme
-from stockpot.ui.dialogs import MovementDialog
+from stockpot.ui.dialogs import AddToOrderDialog, MovementDialog, OrderLineDialog
 
 COLUMNS = [
-    ("item", "Supplier / ingredient", 280, "w"),
-    ("on_hand", "On hand", 100, "e"),
-    ("reorder", "Reorder at", 100, "e"),
-    ("order", "Order", 120, "e"),
-    ("cost", "Unit cost", 100, "e"),
-    ("total", "Estimated cost", 130, "e"),
+    ("item", "Supplier / ingredient", 240, "w"),
+    ("on_hand", "On hand", 85, "e"),
+    ("reorder", "Reorder at", 95, "e"),
+    ("order", "Order", 95, "e"),
+    ("cost", "Unit cost", 85, "e"),
+    ("total", "Estimated cost", 115, "e"),
+    ("other", "Other supplier", 250, "w"),
 ]
+EDITED = "✎ "  # marks lines the manager changed
 
 
 class ReorderTab(ttk.Frame):
@@ -41,20 +43,21 @@ class ReorderTab(ttk.Frame):
     def _build(self) -> None:
         bar = ttk.Frame(self, padding=(16, 12, 16, 10))
         bar.pack(fill="x")
-        ttk.Label(
-            bar,
-            text="Suggested order = par level minus what is on hand.",
-            style="Muted.TLabel",
-        ).pack(side="left")
+        self.receive_btn = ttk.Button(
+            bar, text="Receive selected", style="Primary.TButton", command=self.receive
+        )
+        self.receive_btn.pack(side="left", padx=(0, 14))
+        self.change_btn = ttk.Button(bar, text="Change amount / price", command=self.change)
+        self.change_btn.pack(side="left", padx=(0, 2))
+        ttk.Button(bar, text="Add item", command=self.add_item).pack(side="left", padx=(0, 2))
+        self.undo_btn = ttk.Button(bar, text="Undo all changes", command=self.undo_all)
+        self.undo_btn.pack(side="left")
         self.csv_btn = ttk.Button(bar, text="Export CSV", command=self.export_csv)
         self.csv_btn.pack(side="right")
         self.copy_btn = ttk.Button(bar, text="Copy order list", command=self.copy_text)
         self.copy_btn.pack(side="right", padx=4)
-        self.receive_btn = ttk.Button(
-            bar, text="Receive selected", style="Primary.TButton", command=self.receive
-        )
-        self.receive_btn.pack(side="right", padx=(0, 14))
-        self.receive_btn.state(["disabled"])
+        for b in (self.receive_btn, self.change_btn):
+            b.state(["disabled"])
 
         table = ttk.Frame(self, style="Surface.TFrame")
         table.pack(fill="both", expand=True, padx=16, pady=(0, 6))
@@ -73,13 +76,20 @@ class ReorderTab(ttk.Frame):
         sb.pack(side="right", fill="y")
         self.tree.tag_configure("group", background=theme.BLUE_TINT, foreground=theme.BLUE)
         self.tree.tag_configure("low", foreground=theme.ALERT)
+        self.tree.tag_configure("edited", foreground=theme.BLUE)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._sync())
+        self.tree.bind("<Double-1>", lambda _e: self.change())
         tk.Frame(table, height=1, bg=theme.RULE).pack(fill="x", side="bottom")
 
         self.total = tk.StringVar()
         ttk.Label(self, textvariable=self.total, style="Status.TLabel").pack(
             fill="x", padx=16, pady=(0, 10)
         )
+        ttk.Label(
+            self, style="Muted.TLabel",
+            text=f"Suggested order = par level minus what is on hand.  {EDITED}= changed by you "
+                 "(goes back to normal once the delivery is received).",
+        ).pack(fill="x", padx=16, pady=(0, 10), before=table)  # fmt: skip
         self.empty = ttk.Label(
             body,
             style="Empty.TLabel",
@@ -106,16 +116,19 @@ class ReorderTab(ttk.Frame):
                     "", "end", iid=f"g:{l.supplier}", tags=("group",),
                     values=(
                         f"{l.supplier}   {l.supplier_contact}" if l.supplier_contact else l.supplier,
-                        "", "", "", "", "",
+                        "", "", "", "", "", "",
                     ),
                 )  # fmt: skip
             iid = str(l.ingredient_id)
             self._lines[iid] = l
+            low = l.on_hand <= l.reorder_level
             self.tree.insert(
-                "", "end", iid=iid, tags=("low",),
-                values=(f"    {l.ingredient}", f"{l.on_hand:g} {l.unit}",
+                "", "end", iid=iid, tags=("edited",) if l.edited else ("low",) if low else (),
+                values=(f"    {EDITED if l.edited else ''}{l.ingredient}",
+                        f"{l.on_hand:g} {l.unit}",
                         f"{l.reorder_level:g}", f"{l.suggested_qty:g} {l.unit}",
-                        fmt(l.unit_cost_cents), fmt(l.estimated_cost_cents)),
+                        fmt(l.unit_cost_cents), fmt(l.estimated_cost_cents),
+                        l.other_option),
             )  # fmt: skip
             group_total += l.estimated_cost_cents
             grand += l.estimated_cost_cents
@@ -129,18 +142,55 @@ class ReorderTab(ttk.Frame):
             self.total.set("")
         self.copy_btn.state(["!disabled"] if lines else ["disabled"])
         self.csv_btn.state(["!disabled"] if lines else ["disabled"])
+        edited = any(l.edited for l in lines)
+        self.undo_btn.state(["!disabled"] if edited else ["disabled"])
         self._sync()
 
-    def _sync(self) -> None:
+    def _selected_line(self):
         sel = self.tree.selection()
-        ok = bool(sel) and sel[0] in self._lines
-        self.receive_btn.state(["!disabled"] if ok else ["disabled"])
+        return self._lines.get(sel[0]) if sel else None
+
+    def _sync(self) -> None:
+        state = ["!disabled"] if self._selected_line() else ["disabled"]
+        self.receive_btn.state(state)
+        self.change_btn.state(state)
 
     def receive(self) -> None:
-        """Open Receive delivery for the selected ingredient."""
-        sel = self.tree.selection()
-        if sel and sel[0] in self._lines:
-            MovementDialog(self, self.inv, self.inv.get(int(sel[0])), "RECEIVE").show()
+        """Open Receive delivery for the selected line, filled in from the order."""
+        l = self._selected_line()
+        if l:
+            MovementDialog(
+                self, self.inv, self.inv.get(l.ingredient_id), "RECEIVE",
+                quantity=l.suggested_qty, unit_cost_cents=l.unit_cost_cents,
+                from_backup=l.from_backup,
+            ).show()  # fmt: skip
+            self.on_change()
+
+    def change(self) -> None:
+        """Change the amount, price or supplier for the selected line."""
+        l = self._selected_line()
+        if l:
+            OrderLineDialog(self, self.inv, self.inv.get(l.ingredient_id), l).show()
+            self.on_change()
+
+    def add_item(self) -> None:
+        """Put an ingredient on the order even though it isn't low."""
+        dlg = AddToOrderDialog(self, self.inv)
+        if not dlg.items:
+            dlg.destroy()
+            messagebox.showinfo("Add to order", "Every active ingredient is already on the order.")
+            return
+        dlg.show()
+        self.on_change()
+
+    def undo_all(self) -> None:
+        """Back to the suggested amounts, usual prices and main suppliers."""
+        if messagebox.askyesno(
+            "Undo all changes",
+            "Go back to the suggested amounts, usual prices and main suppliers "
+            "for the whole order?", parent=self,
+        ):  # fmt: skip
+            self.inv.clear_all_reorder_overrides()
             self.on_change()
 
     def copy_text(self) -> None:

@@ -165,31 +165,49 @@ def _explain(
     return f"The database could not be opened: {exc.msg}"
 
 
-def _find_mysqldump() -> str | None:
-    """Locate mysqldump on a Mac or on Windows.
+_DUMP_TOOLS = ("mysqldump", "mariadb-dump")  # makes backups
+_CLIENT_TOOLS = ("mysql", "mariadb")  # restores them
+
+
+def _find_tool(names: tuple[str, ...]) -> str | None:
+    """Locate a MySQL command-line tool on a Mac or on Windows.
 
     First the PATH is searched (on Windows, shutil.which adds ".exe" by
     itself). That isn't enough: apps opened from Finder don't get
     Terminal's PATH, and the Windows MySQL installer doesn't add itself
     to PATH at all. So the usual install folders are checked too.
     """
-    for name in ("mysqldump", "mariadb-dump"):
+    for name in names:
         found = shutil.which(name)
         if found:
             return found
-    for path in _install_locations():
+    for path in _install_locations(names):
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path
     return None
 
 
-def _install_locations() -> list[str]:
-    """Where MySQL's installers usually put mysqldump on this system."""
+def _find_mysqldump() -> str | None:
+    """Locate mysqldump, which makes MySQL backups."""
+    return _find_tool(_DUMP_TOOLS)
+
+
+def _find_mysql_client() -> str | None:
+    """Locate the mysql program, which restores MySQL backups."""
+    return _find_tool(_CLIENT_TOOLS)
+
+
+def _install_locations(names: tuple[str, ...] = _DUMP_TOOLS) -> list[str]:
+    """Where MySQL's installers usually put these tools on this system."""
     if not IS_WINDOWS:
         return [
-            "/opt/homebrew/bin/mysqldump",  # Homebrew on Apple silicon
-            "/usr/local/bin/mysqldump",  # Homebrew on Intel
-            "/usr/local/mysql/bin/mysqldump",  # Oracle's installer
+            f"{folder}/{name}"
+            for name in names
+            for folder in (
+                "/opt/homebrew/bin",  # Homebrew on Apple silicon
+                "/usr/local/bin",  # Homebrew on Intel
+                "/usr/local/mysql/bin",  # Oracle's installer
+            )
         ]
     # Windows: C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe and
     # similar. The version number in the folder name varies, so search for
@@ -197,10 +215,9 @@ def _install_locations() -> list[str]:
     found: list[str] = []
     roots = {os.environ.get(v) for v in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")}
     for root in sorted(r for r in roots if r):
-        for pattern in ("MySQL/MySQL Server */bin/mysqldump.exe",
-                        "MariaDB */bin/mysqldump.exe",
-                        "MariaDB */bin/mariadb-dump.exe"):  # fmt: skip
-            found.extend(sorted((str(x) for x in Path(root).glob(pattern)), reverse=True))
+        for name in names:
+            for pattern in (f"MySQL/MySQL Server */bin/{name}.exe", f"MariaDB */bin/{name}.exe"):
+                found.extend(sorted((str(x) for x in Path(root).glob(pattern)), reverse=True))
     return found
 
 
@@ -222,6 +239,23 @@ def _supports(tool: str, option: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return option in out
+
+
+@contextmanager
+def _options_file(host: str, port: int, user: str, password: str) -> Iterator[str]:
+    """A private temporary file with the login details for mysqldump / mysql.
+
+    The password goes in here, not on the command line, where any other
+    program could read it from the process list. The file is deleted after.
+    """
+    fd, path = tempfile.mkstemp(suffix=".cnf")  # created readable by you only
+    try:
+        secret = password.replace("\\", "\\\\").replace('"', '\\"')
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f'[client]\nhost={host}\nport={port}\nuser={user}\npassword="{secret}"\n')
+        yield path
+    finally:
+        os.unlink(path)
 
 
 class MySQLDatabase:
@@ -343,63 +377,98 @@ class MySQLDatabase:
         tool = _find_mysqldump()
         if tool is None:
             raise DatabaseError(f"Backups need the mysqldump tool. {_install_hint()}")
-        # The password goes in a private temporary file, not on the command
-        # line, where any other program could read it from the process list.
-        fd, options = tempfile.mkstemp(suffix=".cnf")  # created readable by you only
+        with _options_file(self.host, self.port, self.user, self.password) as options:
+            try:
+                Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
+
+                # MySQL's mysqldump writes a "SET @@GLOBAL.GTID_PURGED" line by
+                # default. That is replication bookkeeping, and it makes restoring
+                # onto the same server fail, so it is turned off. MariaDB's
+                # mysqldump has no such option, hence the check first.
+                extra = ["--set-gtid-purged=OFF"] if _supports(tool, "--set-gtid-purged") else []
+
+                def dump(consistency: str) -> None:
+                    subprocess.run(
+                        [
+                            tool,
+                            f"--defaults-extra-file={options}",  # must be the first option
+                            consistency,
+                            "--no-tablespaces",  # otherwise needs the PROCESS privilege
+                            *extra,
+                            f"--result-file={dest_path}",
+                            self.database,
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        creationflags=hidden_console_flags(),  # no console flash on Windows
+                    )
+
+                try:
+                    # Best option: copy from a snapshot without blocking anything.
+                    dump("--single-transaction")
+                except subprocess.CalledProcessError as exc:
+                    # Newer MySQL versions want the FLUSH_TABLES privilege for the
+                    # snapshot method, and the stockpot user deliberately doesn't
+                    # have it (least privilege). Locking the tables for the second
+                    # or two the copy takes needs no extra privilege and is just as
+                    # safe here, because StockPot waits while the backup runs.
+                    if "FLUSH_TABLES" not in exc.stderr and "RELOAD" not in exc.stderr:
+                        raise
+                    log.info("snapshot backup not permitted, using table locks")
+                    dump("--lock-tables")
+            except subprocess.CalledProcessError as exc:
+                log.error("mysqldump failed: %s", exc.stderr)
+                raise DatabaseError(f"The backup could not be written.\n\n{exc.stderr.strip()}") from exc
+            except (OSError, subprocess.SubprocessError) as exc:
+                log.exception("backup failed")
+                raise DatabaseError("The backup could not be written.") from exc
+
+    def restore(self, src_path: str) -> None:
+        """Replace everything in the database with a .sql backup made by backup().
+
+        The tables are emptied out first, so a backup made by an older
+        StockPot doesn't collide with newer tables; it is then upgraded.
+        Call this only after saving a safety copy of the current data.
+        """
+        tool = _find_mysql_client()
+        if tool is None:
+            raise DatabaseError(f"Restoring needs the mysql tool. {_install_hint()}")
         try:
-            secret = self.password.replace("\\", "\\\\").replace('"', '\\"')
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(
-                    f'[client]\nhost={self.host}\nport={self.port}\n'
-                    f'user={self.user}\npassword="{secret}"\n'
-                )
-            Path(dest_path).parent.mkdir(parents=True, exist_ok=True)
+            text = Path(src_path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise DatabaseError("That backup file could not be opened.") from exc
+        is_dump = "MySQL dump" in text[:4096] or "MariaDB dump" in text[:4096]
+        if not is_dump or "CREATE TABLE `ingredient`" not in text:
+            raise DatabaseError("That file is not a StockPot MySQL backup.")
 
-            # MySQL's mysqldump writes a "SET @@GLOBAL.GTID_PURGED" line by
-            # default. That is replication bookkeeping, and it makes restoring
-            # onto the same server fail, so it is turned off. MariaDB's
-            # mysqldump has no such option, hence the check first.
-            extra = ["--set-gtid-purged=OFF"] if _supports(tool, "--set-gtid-purged") else []
-
-            def dump(consistency: str) -> None:
+        conn = self.connection
+        conn.execute("SET FOREIGN_KEY_CHECKS = 0")
+        try:
+            for row in conn.execute("SHOW TABLES").fetchall():
+                conn.execute(f"DROP TABLE `{row[0]}`")
+        finally:
+            conn.execute("SET FOREIGN_KEY_CHECKS = 1")
+        try:
+            with _options_file(self.host, self.port, self.user, self.password) as options, \
+                    open(src_path, "rb") as sql:  # fmt: skip
                 subprocess.run(
-                    [
-                        tool,
-                        f"--defaults-extra-file={options}",  # must be the first option
-                        consistency,
-                        "--no-tablespaces",  # otherwise needs the PROCESS privilege
-                        *extra,
-                        f"--result-file={dest_path}",
-                        self.database,
-                    ],
+                    [tool, f"--defaults-extra-file={options}", self.database],
+                    stdin=sql,
                     check=True,
                     capture_output=True,
-                    text=True,
-                    timeout=120,
-                    creationflags=hidden_console_flags(),  # no console flash on Windows
+                    timeout=300,
+                    creationflags=hidden_console_flags(),
                 )
-
-            try:
-                # Best option: copy from a snapshot without blocking anything.
-                dump("--single-transaction")
-            except subprocess.CalledProcessError as exc:
-                # Newer MySQL versions want the FLUSH_TABLES privilege for the
-                # snapshot method, and the stockpot user deliberately doesn't
-                # have it (least privilege). Locking the tables for the second
-                # or two the copy takes needs no extra privilege and is just as
-                # safe here, because StockPot waits while the backup runs.
-                if "FLUSH_TABLES" not in exc.stderr and "RELOAD" not in exc.stderr:
-                    raise
-                log.info("snapshot backup not permitted, using table locks")
-                dump("--lock-tables")
         except subprocess.CalledProcessError as exc:
-            log.error("mysqldump failed: %s", exc.stderr)
-            raise DatabaseError(f"The backup could not be written.\n\n{exc.stderr.strip()}") from exc
+            err = exc.stderr.decode("utf-8", "replace").strip()
+            log.error("restore failed: %s", err)
+            raise DatabaseError(f"The backup could not be restored.\n\n{err}") from exc
         except (OSError, subprocess.SubprocessError) as exc:
-            log.exception("backup failed")
-            raise DatabaseError("The backup could not be written.") from exc
-        finally:
-            os.unlink(options)
+            log.exception("restore failed")
+            raise DatabaseError("The backup could not be restored.") from exc
+        self._migrate()
 
     def close(self) -> None:
         """Close the connection."""

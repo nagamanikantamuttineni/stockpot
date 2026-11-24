@@ -38,6 +38,10 @@ def main() -> None:
     db = connect(settings)
     if db is None:
         return
+    # First start of the day: keep a copy, so the day can be undone later.
+    from stockpot.backups import daily_backup
+
+    daily_backup(db, settings.backup_dir)
     from stockpot.ui.main_window import MainWindow
 
     inv = InventoryService(db)

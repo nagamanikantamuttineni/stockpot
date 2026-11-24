@@ -40,6 +40,14 @@ class StorageForm(ttk.Frame):
         self.settings, self.on_done = settings, on_done
         self.first_run = first_run
         self.choice = tk.StringVar(value=settings.db_backend if settings.setup_complete else LOCAL)
+        self.restaurant = tk.StringVar(value=settings.restaurant_name)
+
+        if first_run:
+            name_row = ttk.Frame(self)
+            name_row.pack(fill="x", pady=(0, 16))
+            ttk.Label(name_row, text="Restaurant name").pack(side="left", padx=(0, 10))
+            ttk.Entry(name_row, textvariable=self.restaurant, width=28).pack(side="left")
+            ttk.Label(name_row, text="optional", style="Muted.TLabel").pack(side="left", padx=8)
 
         ttk.Label(self, text="Where should StockPot keep your data?",
                   style="Title.TLabel").pack(anchor="w")  # fmt: skip
@@ -149,6 +157,8 @@ class StorageForm(ttk.Frame):
         for key, value in vars(new).items():
             if not key.startswith("_"):
                 setattr(self.settings, key, value)
+        if self.first_run:
+            self.settings.restaurant_name = " ".join(self.restaurant.get().split())[:60]
         self.settings.setup_complete = True
         self.settings.save()
         self.on_done(True)

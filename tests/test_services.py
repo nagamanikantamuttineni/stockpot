@@ -32,7 +32,7 @@ def make(inv, name="Basil", **kw):
 def test_default_categories_and_version(env):
     db, inv, _ = env
     assert len(inv.categories.list()) == 7
-    assert db.schema_version() == 3
+    assert db.schema_version() == 4
 
 
 def test_add_ingredient_starts_at_zero(env):

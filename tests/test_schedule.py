@@ -107,7 +107,7 @@ def test_migration_from_v1_keeps_data(tmp_path):
     conn.close()
     db = Database(path)
     db.initialize()
-    assert db.connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.connection.execute("PRAGMA user_version").fetchone()[0] == 4
     assert db.connection.execute("SELECT name FROM supplier").fetchone()[0] == "Old Supplier"
     ScheduleService(db).add_staff("Ana", "Cook")  # new tables exist
 

@@ -81,18 +81,32 @@ class ScheduleService:
             raise ValidationError("Hourly pay looks too high. Enter dollars per hour.")
         return rate_cents
 
-    def add_staff(self, name: str, role: str, hourly_rate_cents: int = 0) -> int:
+    @staticmethod
+    def _phone(phone: str) -> str:
+        """Allow the usual ways of writing a phone number, nothing else."""
+        phone = " ".join((phone or "").split())
+        if len(phone) > 30:
+            raise ValidationError("Phone number must be 30 characters or fewer.")
+        allowed = set("0123456789 +-().x")
+        if phone and (set(phone.lower()) - allowed or not any(c.isdigit() for c in phone)):
+            raise ValidationError("Phone number can only have digits, spaces and + - ( ) .")
+        return phone
+
+    def add_staff(
+        self, name: str, role: str, hourly_rate_cents: int = 0, phone: str = ""
+    ) -> int:
         """Add a person to the schedule."""
         n, r = self._clean(name, role)
-        return self.staff.add(n, r, self._rate(hourly_rate_cents))
+        return self.staff.add(n, r, self._rate(hourly_rate_cents), self._phone(phone))
 
     def update_staff(
-        self, staff_id: int, name: str, role: str, hourly_rate_cents: int = 0
-    ) -> None:
-        """Change a person's name, role or hourly pay (past shifts keep their rate)."""
+        self, staff_id: int, name: str, role: str, hourly_rate_cents: int = 0,
+        phone: str = "",
+    ) -> None:  # fmt: skip
+        """Change a person's name, role, pay or phone (past shifts keep their rate)."""
         self.staff.get(staff_id)
         n, r = self._clean(name, role)
-        self.staff.update(staff_id, n, r, self._rate(hourly_rate_cents))
+        self.staff.update(staff_id, n, r, self._rate(hourly_rate_cents), self._phone(phone))
 
     def set_staff_active(self, staff_id: int, active: bool) -> None:
         """Remove from (or return to) the schedule; shift history is kept."""

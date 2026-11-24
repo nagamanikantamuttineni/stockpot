@@ -12,12 +12,20 @@ Built by Team 2 for CS07321 Software Engineering I at Rowan University.
 | Tab | What you can do |
 |---|---|
 | **Inventory** | Add ingredients, receive deliveries, record use and waste, correct counts. Rows turn amber when stock is getting low and red when it is at or below the reorder level. |
-| **Reorder** | See everything that needs ordering, grouped by supplier with the supplier's phone and email, a suggested quantity and an estimated cost. Copy the list as text or export it as CSV. |
-| **Schedule** | A weekly grid of staff shifts with hourly pay. Hours and wages are totalled for each person and for the week. |
+| **Reorder** | See everything that needs ordering, grouped by supplier with the supplier's phone and email, a suggested quantity and an estimated cost. Change an amount or price just for this order (extra for a holiday, a sale price), buy from the backup supplier instead, or add something that isn't low yet. Changes are marked ✎ and go back to normal once the delivery is received. Copy the list as text or export it as CSV. |
+| **Suppliers** | Everyone you buy from, with phone, email and notes, and how many ingredients use each one as the main or backup supplier. |
+| **Schedule** | A weekly grid of staff shifts with hourly pay and each person's phone number. Hours and wages are totalled for each person and for the week. |
 | **Expenses** | Everything spent in a month, supply deliveries and staff wages together, with a ledger you can remove entries from. |
 | **History** | A log of every stock movement. Filter it, export it, delete selected entries or clear it. |
 
-Also: **File → Load sample data** fills the app with clearly fake demo data, and **File → Back up database...** saves a copy of everything.
+Each ingredient can have a **main supplier** and a **backup supplier** with its own price (e.g. lettuce from BJ's, or from Costco when that's cheaper).
+
+The **File** menu also has:
+
+- **Load sample data:** clearly fake demo data. If you already have data, StockPot saves a backup of it first.
+- **Back up database...** and **Restore a backup...:** StockPot also saves a copy automatically the first time it opens each day (the last two weeks are kept), so you can go back to an earlier day.
+- **Restaurant name...:** shown in the title bar next to StockPot.
+- **Erase all data...:** start over with an empty StockPot. You have to type ERASE to confirm, and a backup is saved first.
 
 ### Screenshots
 
@@ -50,7 +58,7 @@ Your data is saved in one file in StockPot's data folder:
 | Windows | `%LOCALAPPDATA%\StockPot` (usually `C:\Users\<you>\AppData\Local\StockPot`) |
 | Mac | `~/.stockpot` |
 
-Use **File → Back up database...** now and then to save a copy somewhere safe.
+StockPot keeps daily copies in the `backups` folder inside the data folder. To keep a copy somewhere else too (a USB stick, cloud drive), use **File → Back up database...**.
 
 ## Optional: keep the data in MySQL
 
@@ -172,7 +180,7 @@ Decisions worth knowing about:
 - One user at a time. MySQL could serve several people, but StockPot has no logins or roles yet.
 - Desktop only. There is no phone or web version.
 - No login. Anyone who can open the app can see and change the data.
-- Restoring a backup is manual. A MySQL backup is a `.sql` file: close StockPot and, on a fresh, empty `stockpot` database, run `mysql -u stockpot -p stockpot -e "source path/to/backup.sql"`. That command works in Terminal, Command Prompt and PowerShell alike (PowerShell doesn't support `< backup.sql`). For data kept on this computer, close StockPot and replace `stockpot.db` in the data folder with the backup file.
+- On MySQL, backups and restores need MySQL's own `mysqldump` and `mysql` tools, which come with MySQL. If they're missing, StockPot still works but skips the daily backup.
 
 ## Project layout
 
@@ -186,6 +194,7 @@ stockpot/data/          Database (SQLite + MySQL), schema, migrations, repositor
 stockpot/services/      Inventory, schedule, expenses, reports
 stockpot/ui/            Tabs, dialogs, theme, welcome screen
 stockpot/system.py      The few Windows/Mac differences, in one place
+stockpot/backups.py     Daily backups, safety copies before risky steps, restore
 stockpot/sample_data.py Demo data used by File > Load sample data
 tests/                  pytest suite (conftest.py picks SQLite or MySQL)
 copy_sqlite_to_mysql.py One-time copy of old SQLite data into MySQL

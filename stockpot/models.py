@@ -47,6 +47,10 @@ class Ingredient:
     created_at: str = ""
     category_name: str = ""
     supplier_name: str = ""
+    # A second place to buy it, with that supplier's own price (0 = none set).
+    backup_supplier_id: Optional[int] = None
+    backup_unit_cost_cents: int = 0
+    backup_supplier_name: str = ""
 
 
 @dataclass
@@ -63,6 +67,7 @@ class StockTransaction:
     note: str = ""
     ingredient_name: str = ""
     unit: str = ""
+    supplier_id: Optional[int] = None  # which supplier a delivery came from
 
 
 @dataclass
@@ -88,6 +93,24 @@ class ReorderLine:
     unit_cost_cents: int
     estimated_cost_cents: int
     supplier_contact: str = ""
+    supplier_id: Optional[int] = None
+    edited: bool = False  # the manager changed the amount, price or supplier
+    from_backup: bool = False  # buying from the backup supplier this time
+    other_option: str = ""  # e.g. "Costco $1.50", the supplier not chosen
+
+
+@dataclass
+class ReorderOverride:
+    """A one-off change to the next order for one ingredient.
+
+    None means "use the normal value". Cleared when that ingredient's
+    delivery is received, or by the manager.
+    """
+
+    ingredient_id: int
+    quantity: Optional[float] = None
+    unit_cost_cents: Optional[int] = None
+    use_backup: bool = False
 
 
 @dataclass
@@ -112,6 +135,7 @@ class Staff:
     role: str
     is_active: bool = True
     hourly_rate_cents: int = 0
+    phone: str = ""
 
 
 @dataclass

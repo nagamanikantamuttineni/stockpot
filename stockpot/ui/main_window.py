@@ -18,6 +18,7 @@ from stockpot.ui.history_tab import HistoryTab
 from stockpot.ui.inventory_tab import InventoryTab
 from stockpot.ui.reorder_tab import ReorderTab
 from stockpot.ui.schedule_tab import ScheduleTab
+from stockpot.ui.suppliers_tab import SuppliersTab
 
 
 class MainWindow(tk.Tk):
@@ -34,8 +35,8 @@ class MainWindow(tk.Tk):
     ) -> None:
         super().__init__()
         self.inv, self.sched, self.expenses, self.reports = inv, sched, expenses, reports
-        self.settings = settings  # None in tests; then the storage menu item is hidden
-        self.title("StockPot")
+        # None in tests; then the menu items that need settings are hidden.
+        self.settings = settings
         self.geometry(geometry)
         self.minsize(960, 620)
         theme.apply_theme(self)
@@ -49,9 +50,15 @@ class MainWindow(tk.Tk):
             return lambda: self.after(50, action)
 
         file_menu.add_command(label="Load sample data", command=later(self.load_sample))
+        file_menu.add_separator()
         file_menu.add_command(label="Back up database...", command=later(self.backup))
         if settings is not None:
+            file_menu.add_command(label="Restore a backup...", command=later(self.restore))
+            file_menu.add_separator()
+            file_menu.add_command(label="Restaurant name...", command=later(self.rename))
             file_menu.add_command(label="Where data is kept...", command=later(self.change_storage))
+            file_menu.add_separator()
+            file_menu.add_command(label="Erase all data...", command=later(self.erase))
         file_menu.add_separator()
         file_menu.add_command(label=system.QUIT_LABEL, command=self.destroy)
         menu.add_cascade(label="File", menu=file_menu)
@@ -60,6 +67,11 @@ class MainWindow(tk.Tk):
         header = ttk.Frame(self, style="Header.TFrame", padding=(20, 16, 20, 16))
         header.pack(fill="x")
         ttk.Label(header, text="StockPot", style="HeaderTitle.TLabel").pack(side="left")
+        self.restaurant = tk.StringVar()
+        ttk.Label(header, textvariable=self.restaurant, style="HeaderRestaurant.TLabel").pack(
+            side="left", padx=(14, 0), pady=(6, 0)
+        )
+        self._show_name()
         self.summary = tk.StringVar()
         ttk.Label(header, textvariable=self.summary, style="HeaderMuted.TLabel").pack(
             side="right"
@@ -71,6 +83,8 @@ class MainWindow(tk.Tk):
         self.notebook.add(self.inventory_tab, text="Inventory")
         self.reorder_tab = ReorderTab(self.notebook, inv, reports, self.refresh_all)
         self.notebook.add(self.reorder_tab, text="Reorder")
+        self.suppliers_tab = SuppliersTab(self.notebook, inv, self.refresh_all)
+        self.notebook.add(self.suppliers_tab, text="Suppliers")
         self.schedule_tab = ScheduleTab(self.notebook, sched, self.refresh_all)
         self.notebook.add(self.schedule_tab, text="Schedule")
         self.expenses_tab = ExpensesTab(self.notebook, expenses, self.refresh_all)
@@ -88,6 +102,7 @@ class MainWindow(tk.Tk):
         """Refresh every tab and the summary line after a change."""
         self.inventory_tab.refresh()
         self.reorder_tab.refresh()
+        self.suppliers_tab.refresh()
         self.schedule_tab.refresh()
         self.expenses_tab.refresh()
         self.history_tab.refresh()
@@ -127,13 +142,74 @@ class MainWindow(tk.Tk):
                 "Saved", "Close and reopen StockPot to start using the new location."
             )
 
-    def load_sample(self) -> None:
-        """Insert clearly fake demo data."""
-        if self.inv.list_ingredients() or self.sched.list_staff():
-            messagebox.showinfo(
-                "Load sample data", "Sample data can only be loaded into an empty inventory."
-            )
+    def _show_name(self) -> None:
+        """Put the restaurant name in the title bar and the header."""
+        name = self.settings.restaurant_name if self.settings else ""
+        self.title(f"StockPot — {name}" if name else "StockPot")
+        self.restaurant.set(name)
+
+    def rename(self) -> None:
+        """Set the restaurant name."""
+        from stockpot.ui.dialogs import RestaurantNameDialog
+
+        RestaurantNameDialog(self, self.settings).show()
+        self._show_name()
+
+    def restore(self) -> None:
+        """Go back to an earlier backup."""
+        from stockpot.ui.restore_dialog import RestoreDialog
+
+        if RestoreDialog(self, self.inv.db, self.settings.backup_dir).show():
+            self.refresh_all()
+            messagebox.showinfo("Restored", "Your data has been restored.")
+
+    def erase(self) -> None:
+        """Delete everything after a typed confirmation and a safety backup."""
+        from stockpot.backups import safety_backup
+        from stockpot.ui.dialogs import EraseDialog
+
+        dlg = EraseDialog(self)
+        dlg.show()
+        if not dlg.confirmed:
             return
+        try:
+            safety_backup(self.inv.db, self.settings.backup_dir, "before-erase")
+            self.inv.erase_all()
+        except StockPotError as exc:
+            messagebox.showerror("StockPot", f"Nothing was erased.\n\n{exc}")
+            return
+        self.refresh_all()
+        messagebox.showinfo(
+            "Erased", "All data was erased. To get it back, use File → Restore a backup."
+        )
+
+    def _has_data(self) -> bool:
+        return not self.inv.is_empty() or bool(self.sched.list_staff())
+
+    def load_sample(self) -> None:
+        """Insert clearly fake demo data, offering to clear the way first."""
+        if self._has_data():
+            if self.settings is None:
+                messagebox.showinfo(
+                    "Load sample data", "Sample data can only be loaded into an empty StockPot."
+                )
+                return
+            if not messagebox.askyesno(
+                "Load sample data",
+                "Sample data needs an empty StockPot.\n\n"
+                "Replace what's here with the sample data? Your current data is "
+                "saved first, so you can bring it back any time with "
+                "File → Restore a backup.",
+            ):
+                return
+            from stockpot.backups import safety_backup
+
+            try:
+                safety_backup(self.inv.db, self.settings.backup_dir, "before-sample")
+                self.inv.erase_all()
+            except StockPotError as exc:
+                messagebox.showerror("StockPot", f"Nothing was changed.\n\n{exc}")
+                return
         try:
             n = load_sample_data(self.inv)
             load_sample_schedule(self.sched)

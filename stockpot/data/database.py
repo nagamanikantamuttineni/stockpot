@@ -44,17 +44,22 @@ class Database:
             self.conn.row_factory = sqlite3.Row
             self.conn.isolation_level = None  # explicit transaction control
             self.conn.execute("PRAGMA foreign_keys = ON")
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            for target in sorted(MIGRATIONS):
-                if version < target:
-                    self.conn.executescript(MIGRATIONS[target])
-                    self.conn.execute(f"PRAGMA user_version = {target}")
-                    version = target
+            self._migrate()
         except (sqlite3.Error, OSError) as exc:
             log.exception("initialize failed")
             raise DatabaseError(
                 "The database could not be opened or saved."
             ) from exc
+
+    def _migrate(self) -> None:
+        """Apply any migrations newer than the version stored in the file."""
+        conn = self.connection
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        for target in sorted(MIGRATIONS):
+            if version < target:
+                conn.executescript(MIGRATIONS[target])
+                conn.execute(f"PRAGMA user_version = {target}")
+                version = target
 
     def schema_version(self) -> int:
         """The schema version currently in the database."""
@@ -95,6 +100,34 @@ class Database:
         except (sqlite3.Error, OSError) as exc:
             log.exception("backup failed")
             raise DatabaseError("The backup could not be written.") from exc
+
+    def restore(self, src_path: str) -> None:
+        """Replace everything in the database with the contents of a backup file.
+
+        Uses SQLite's backup API in reverse (backup file -> live database),
+        so the app keeps its open connection. A backup made by an older
+        StockPot is upgraded straight afterwards.
+        """
+        try:
+            src = sqlite3.connect(f"file:{Path(src_path).as_posix()}?mode=ro", uri=True)
+        except sqlite3.Error as exc:
+            raise DatabaseError("That backup file could not be opened.") from exc
+        try:
+            try:
+                ok = src.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ingredient'"
+                ).fetchone()
+            except sqlite3.DatabaseError:
+                ok = None
+            if not ok:
+                raise DatabaseError("That file is not a StockPot backup.")
+            src.backup(self.connection)
+            self._migrate()
+        except sqlite3.Error as exc:
+            log.exception("restore failed")
+            raise DatabaseError("The backup could not be restored.") from exc
+        finally:
+            src.close()
 
     def close(self) -> None:
         """Close the connection."""

@@ -71,7 +71,7 @@ class ScheduleTab(ttk.Frame):
         foot.pack(fill="x")
         ttk.Label(
             foot, style="Muted.TLabel",
-            text="Click a day to add or change a shift, or a name to change pay. "
+            text="Click a day to add or change a shift, or a name to change pay or phone. "
             "One shift per person per day.",
         ).pack(side="left")  # fmt: skip
         self.total = tk.StringVar()
@@ -125,7 +125,8 @@ class ScheduleTab(ttk.Frame):
         self._cell(0, 9, "Wages", theme.BG, theme.MUTED, "e")
 
         for r, p in enumerate(staff, start=1):
-            self._cell(r, 0, f"{p.name}  ({p.role})", theme.SURFACE, anchor="w",
+            label = f"{p.name}  ({p.role})" + (f"  ·  {p.phone}" if p.phone else "")
+            self._cell(r, 0, label, theme.SURFACE, anchor="w",
                        cmd=lambda p=p: self.edit_staff(p))  # fmt: skip
             for i in range(7):
                 day = self.monday + timedelta(days=i)
@@ -165,7 +166,7 @@ class ScheduleTab(ttk.Frame):
         self.on_change()
 
     def edit_staff(self, person) -> None:
-        """Change a person's name, role or pay."""
+        """Change a person's name, role, pay or phone."""
         StaffDialog(self, self.sched, person).show()
         self.on_change()
 

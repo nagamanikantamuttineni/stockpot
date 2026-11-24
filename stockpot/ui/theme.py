@@ -70,6 +70,8 @@ def apply_theme(root: tk.Tk) -> dict[str, str]:
     st.configure("Header.TFrame", background=HEADER)
     st.configure("Header.TLabel", background=HEADER, foreground="#FFFFFF")
     st.configure("HeaderMuted.TLabel", background=HEADER, foreground=HEADER_MUTED)
+    st.configure("HeaderRestaurant.TLabel", background=HEADER, foreground=HEADER_MUTED,
+                 font=(family, size + 3))  # fmt: skip
     st.configure("HeaderTitle.TLabel", background=HEADER, foreground="#FFFFFF",
                  font=(family, size + 8, "bold"))  # fmt: skip
     st.configure("TLabel", background=BG, foreground=INK)
@@ -90,6 +92,12 @@ def apply_theme(root: tk.Tk) -> dict[str, str]:
                  padding=(14, 6), font=(family, size, "bold"))  # fmt: skip
     st.map("Primary.TButton",
            background=[("disabled", FAINT), ("active", ACCENT_HOVER)],
+           foreground=[("disabled", "#FFFFFF")])  # fmt: skip
+    # For buttons that delete things: same shape as Primary, but red.
+    st.configure("Danger.TButton", background=ALERT, foreground="#FFFFFF",
+                 padding=(14, 6), font=(family, size, "bold"))  # fmt: skip
+    st.map("Danger.TButton",
+           background=[("disabled", FAINT), ("active", "#8E2A20")],
            foreground=[("disabled", "#FFFFFF")])  # fmt: skip
     st.configure("Outline.TButton", background=SURFACE, bordercolor=RULE,
                  borderwidth=1, relief="solid")  # fmt: skip

@@ -1,6 +1,6 @@
 """Schema scripts (design doc Appendix B): SQLite first, then the MySQL equivalents."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1_SQL = """
 CREATE TABLE category (
@@ -81,8 +81,27 @@ ALTER TABLE shift ADD COLUMN hourly_rate_cents INTEGER NOT NULL DEFAULT 0
     CHECK (hourly_rate_cents >= 0);
 """
 
+# Version 4 (team feedback): staff phone numbers, a backup supplier with its
+# own price for each ingredient, which supplier each delivery came from, and
+# one-off changes to the reorder list (amount, price, which supplier).
+SCHEMA_V4_SQL = """
+ALTER TABLE staff ADD COLUMN phone TEXT;
+ALTER TABLE ingredient ADD COLUMN backup_supplier_id INTEGER
+    REFERENCES supplier(supplier_id);
+ALTER TABLE ingredient ADD COLUMN backup_unit_cost_cents INTEGER NOT NULL DEFAULT 0
+    CHECK (backup_unit_cost_cents >= 0);
+ALTER TABLE stock_transaction ADD COLUMN supplier_id INTEGER
+    REFERENCES supplier(supplier_id);
+CREATE TABLE reorder_override (
+    ingredient_id INTEGER PRIMARY KEY REFERENCES ingredient(ingredient_id),
+    quantity REAL CHECK (quantity IS NULL OR quantity > 0),
+    unit_cost_cents INTEGER CHECK (unit_cost_cents IS NULL OR unit_cost_cents >= 0),
+    use_backup INTEGER NOT NULL DEFAULT 0 CHECK (use_backup IN (0, 1))
+);
+"""
+
 # Applied in order to a database whose user_version is below the key.
-MIGRATIONS = {1: SCHEMA_V1_SQL, 2: SCHEMA_V2_SQL, 3: SCHEMA_V3_SQL}
+MIGRATIONS = {1: SCHEMA_V1_SQL, 2: SCHEMA_V2_SQL, 3: SCHEMA_V3_SQL, 4: SCHEMA_V4_SQL}
 
 
 # ---------------------------------------------------------------------------
@@ -184,4 +203,21 @@ ALTER TABLE shift ADD COLUMN hourly_rate_cents BIGINT NOT NULL DEFAULT 0
     CHECK (hourly_rate_cents >= 0);
 """
 
-MYSQL_MIGRATIONS = {1: MYSQL_V1_SQL, 2: MYSQL_V2_SQL, 3: MYSQL_V3_SQL}
+MYSQL_V4_SQL = """
+ALTER TABLE staff ADD COLUMN phone VARCHAR(30);
+ALTER TABLE ingredient ADD COLUMN backup_supplier_id INT;
+ALTER TABLE ingredient ADD COLUMN backup_unit_cost_cents BIGINT NOT NULL DEFAULT 0
+    CHECK (backup_unit_cost_cents >= 0);
+ALTER TABLE ingredient ADD FOREIGN KEY (backup_supplier_id) REFERENCES supplier(supplier_id);
+ALTER TABLE stock_transaction ADD COLUMN supplier_id INT;
+ALTER TABLE stock_transaction ADD FOREIGN KEY (supplier_id) REFERENCES supplier(supplier_id);
+CREATE TABLE reorder_override (
+    ingredient_id INT PRIMARY KEY,
+    quantity DOUBLE CHECK (quantity IS NULL OR quantity > 0),
+    unit_cost_cents BIGINT CHECK (unit_cost_cents IS NULL OR unit_cost_cents >= 0),
+    use_backup TINYINT NOT NULL DEFAULT 0 CHECK (use_backup IN (0, 1)),
+    FOREIGN KEY (ingredient_id) REFERENCES ingredient(ingredient_id)
+);
+"""
+
+MYSQL_MIGRATIONS = {1: MYSQL_V1_SQL, 2: MYSQL_V2_SQL, 3: MYSQL_V3_SQL, 4: MYSQL_V4_SQL}

@@ -35,6 +35,8 @@ class Settings:
     budget_warning_pct: int = 80
     window_geometry: str = "1280x720"
     last_backup: str = ""
+    # Shown in the title bar next to StockPot. Optional.
+    restaurant_name: str = ""
     # False until the person has picked where to keep data on the welcome
     # screen. While False, StockPot shows the welcome screen at start-up.
     setup_complete: bool = False

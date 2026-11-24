@@ -13,6 +13,7 @@ from stockpot.models import (
     Category,
     Ingredient,
     MonthlyBudget,
+    ReorderOverride,
     Shift,
     Staff,
     StockTransaction,
@@ -20,10 +21,12 @@ from stockpot.models import (
 )
 
 _ING_SELECT = """
-    SELECT i.*, c.name AS category_name, COALESCE(s.name, '') AS supplier_name
+    SELECT i.*, c.name AS category_name, COALESCE(s.name, '') AS supplier_name,
+           COALESCE(b.name, '') AS backup_supplier_name
     FROM ingredient i
     JOIN category c ON c.category_id = i.category_id
     LEFT JOIN supplier s ON s.supplier_id = i.supplier_id
+    LEFT JOIN supplier b ON b.supplier_id = i.backup_supplier_id
 """
 
 # A result row: RowLike on SQLite, mysql_database.Row on MySQL.
@@ -46,6 +49,9 @@ def _ing(row: RowLike) -> Ingredient:
         created_at=row["created_at"],
         category_name=row["category_name"],
         supplier_name=row["supplier_name"],
+        backup_supplier_id=row["backup_supplier_id"],
+        backup_unit_cost_cents=row["backup_unit_cost_cents"],
+        backup_supplier_name=row["backup_supplier_name"],
     )
 
 
@@ -168,18 +174,45 @@ class SupplierRepository:
             raise _unique(exc, "supplier", s.name) from exc
 
     def in_use(self, supplier_id: int) -> bool:
-        """True if any ingredient uses the supplier."""
+        """True if any ingredient uses the supplier, as main or backup."""
         return (
             self.db.connection.execute(
-                "SELECT 1 FROM ingredient WHERE supplier_id = ? LIMIT 1",
+                "SELECT 1 FROM ingredient WHERE supplier_id = ? "
+                "OR backup_supplier_id = ? LIMIT 1",
+                (supplier_id, supplier_id),
+            ).fetchone()
+            is not None
+        )
+
+    def usage_counts(self) -> dict[int, tuple[int, int]]:
+        """{supplier_id: (ingredients as main supplier, as backup)}, active items only."""
+        counts: dict[int, list[int]] = {}
+        for col, slot in (("supplier_id", 0), ("backup_supplier_id", 1)):
+            rows = self.db.connection.execute(
+                f"SELECT {col} AS sid, COUNT(*) AS n FROM ingredient "
+                f"WHERE is_active = 1 AND {col} IS NOT NULL GROUP BY {col}"
+            ).fetchall()
+            for r in rows:
+                counts.setdefault(r["sid"], [0, 0])[slot] = int(r["n"])
+        return {k: (v[0], v[1]) for k, v in counts.items()}
+
+    def has_deliveries(self, supplier_id: int) -> bool:
+        """True if the history records a delivery from this supplier."""
+        return (
+            self.db.connection.execute(
+                "SELECT 1 FROM stock_transaction WHERE supplier_id = ? LIMIT 1",
                 (supplier_id,),
             ).fetchone()
             is not None
         )
 
     def delete(self, supplier_id: int) -> None:
-        """Delete a supplier."""
+        """Delete a supplier. Past deliveries stay, without a supplier name."""
         with self.db.transaction() as c:
+            c.execute(
+                "UPDATE stock_transaction SET supplier_id = NULL WHERE supplier_id = ?",
+                (supplier_id,),
+            )
             c.execute("DELETE FROM supplier WHERE supplier_id = ?", (supplier_id,))
 
 
@@ -235,7 +268,8 @@ class IngredientRepository:
                 return c.execute(
                     "INSERT INTO ingredient (name, category_id, supplier_id, "
                     "unit, quantity_on_hand, reorder_level, par_level, "
-                    "unit_cost_cents) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
+                    "unit_cost_cents, backup_supplier_id, backup_unit_cost_cents) "
+                    "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
                     (
                         i.name,
                         i.category_id,
@@ -244,6 +278,8 @@ class IngredientRepository:
                         i.reorder_level,
                         i.par_level,
                         i.unit_cost_cents,
+                        i.backup_supplier_id,
+                        i.backup_unit_cost_cents,
                     ),
                 ).lastrowid
         except INTEGRITY_ERRORS as exc:
@@ -255,7 +291,8 @@ class IngredientRepository:
             with self.db.transaction() as c:
                 c.execute(
                     "UPDATE ingredient SET name=?, category_id=?, supplier_id=?, "
-                    "unit=?, reorder_level=?, par_level=?, unit_cost_cents=? "
+                    "unit=?, reorder_level=?, par_level=?, unit_cost_cents=?, "
+                    "backup_supplier_id=?, backup_unit_cost_cents=? "
                     "WHERE ingredient_id=?",
                     (
                         i.name,
@@ -265,6 +302,8 @@ class IngredientRepository:
                         i.reorder_level,
                         i.par_level,
                         i.unit_cost_cents,
+                        i.backup_supplier_id,
+                        i.backup_unit_cost_cents,
                         i.ingredient_id,
                     ),
                 )
@@ -284,10 +323,21 @@ class IngredientRepository:
         ingredient_id: int,
         quantity_on_hand: float,
         unit_cost_cents: Optional[int] = None,
+        backup_cost: bool = False,
     ) -> None:
-        """Set quantity (and optionally unit cost); joins caller's transaction."""
+        """Set quantity (and optionally a unit cost); joins caller's transaction.
+
+        backup_cost=True stores the cost as the backup supplier's price
+        instead of the main one.
+        """
         with self.db.transaction() as c:
-            if unit_cost_cents is None:
+            if unit_cost_cents is not None and backup_cost:
+                c.execute(
+                    "UPDATE ingredient SET quantity_on_hand = ?, "
+                    "backup_unit_cost_cents = ? WHERE ingredient_id = ?",
+                    (round(quantity_on_hand, 3), unit_cost_cents, ingredient_id),
+                )
+            elif unit_cost_cents is None:
                 c.execute(
                     "UPDATE ingredient SET quantity_on_hand = ? "
                     "WHERE ingredient_id = ?",
@@ -316,13 +366,14 @@ class TransactionRepository:
         total_cost_cents: int,
         txn_date: str,
         note: str = "",
+        supplier_id: Optional[int] = None,
     ) -> int:
         """Insert a transaction; joins caller's transaction."""
         with self.db.transaction() as c:
             return c.execute(
                 "INSERT INTO stock_transaction (ingredient_id, txn_type, "
-                "quantity, unit_cost_cents, total_cost_cents, txn_date, note) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "quantity, unit_cost_cents, total_cost_cents, txn_date, note, "
+                "supplier_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     ingredient_id,
                     txn_type,
@@ -331,6 +382,7 @@ class TransactionRepository:
                     total_cost_cents,
                     txn_date,
                     note,
+                    supplier_id,
                 ),
             ).lastrowid
 
@@ -363,13 +415,31 @@ class TransactionRepository:
         with self.db.transaction() as c:
             return c.execute("DELETE FROM stock_transaction").rowcount
 
-    def latest_receive_cost(self, ingredient_id: int) -> Optional[int]:
-        """Unit cost of the newest remaining delivery, or None."""
-        row = self.db.connection.execute(
+    def latest_receive_cost(
+        self,
+        ingredient_id: int,
+        only_supplier: Optional[int] = None,
+        except_supplier: Optional[int] = None,
+    ) -> Optional[int]:
+        """Unit cost of the newest remaining delivery, or None.
+
+        only_supplier: count only deliveries from that supplier.
+        except_supplier: ignore deliveries from that supplier (deliveries
+        with no supplier recorded, from before version 4, still count).
+        """
+        sql = (
             "SELECT unit_cost_cents FROM stock_transaction WHERE ingredient_id = ? "
-            "AND txn_type = 'RECEIVE' ORDER BY txn_date DESC, txn_id DESC LIMIT 1",
-            (ingredient_id,),
-        ).fetchone()
+            "AND txn_type = 'RECEIVE'"
+        )
+        params: list = [ingredient_id]
+        if only_supplier is not None:
+            sql += " AND supplier_id = ?"
+            params.append(only_supplier)
+        if except_supplier is not None:
+            sql += " AND (supplier_id IS NULL OR supplier_id <> ?)"
+            params.append(except_supplier)
+        sql += " ORDER BY txn_date DESC, txn_id DESC LIMIT 1"
+        row = self.db.connection.execute(sql, params).fetchone()
         return int(row["unit_cost_cents"]) if row else None
 
     def list(
@@ -411,6 +481,7 @@ class TransactionRepository:
                 r["note"] or "",
                 r["ingredient_name"],
                 r["unit"],
+                r["supplier_id"],
             )
             for r in self.db.connection.execute(sql, params).fetchall()
         ]
@@ -483,7 +554,7 @@ class StaffRepository:
     def _s(r: RowLike) -> Staff:
         return Staff(
             r["staff_id"], r["name"], r["role"], bool(r["is_active"]),
-            r["hourly_rate_cents"],
+            r["hourly_rate_cents"], r["phone"] or "",
         )  # fmt: skip
 
     def list(self, include_inactive: bool = False) -> list[Staff]:
@@ -503,25 +574,28 @@ class StaffRepository:
             raise NotFoundError("Staff member not found.")
         return self._s(r)
 
-    def add(self, name: str, role: str, rate_cents: int) -> int:
+    def add(self, name: str, role: str, rate_cents: int, phone: str = "") -> int:
         """Insert a person."""
         try:
             with self.db.transaction() as c:
                 return c.execute(
-                    "INSERT INTO staff (name, role, hourly_rate_cents) VALUES (?, ?, ?)",
-                    (name, role, rate_cents),
+                    "INSERT INTO staff (name, role, hourly_rate_cents, phone) "
+                    "VALUES (?, ?, ?, ?)",
+                    (name, role, rate_cents, phone or None),
                 ).lastrowid
         except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "staff member", name) from exc
 
-    def update(self, staff_id: int, name: str, role: str, rate_cents: int) -> None:
-        """Change a person's name, role and hourly pay."""
+    def update(
+        self, staff_id: int, name: str, role: str, rate_cents: int, phone: str = ""
+    ) -> None:
+        """Change a person's name, role, hourly pay and phone."""
         try:
             with self.db.transaction() as c:
                 c.execute(
-                    "UPDATE staff SET name = ?, role = ?, hourly_rate_cents = ? "
-                    "WHERE staff_id = ?",
-                    (name, role, rate_cents, staff_id),
+                    "UPDATE staff SET name = ?, role = ?, hourly_rate_cents = ?, "
+                    "phone = ? WHERE staff_id = ?",
+                    (name, role, rate_cents, phone or None, staff_id),
                 )
         except INTEGRITY_ERRORS as exc:
             raise _unique(exc, "staff member", name) from exc
@@ -599,3 +673,58 @@ class ShiftRepository:
                 "DELETE FROM shift WHERE staff_id = ? AND shift_date = ?",
                 (staff_id, day),
             )
+
+
+class ReorderOverrideRepository:
+    """Table: reorder_override (one-off changes to the next order)."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def all(self) -> dict[int, ReorderOverride]:
+        """Every override, keyed by ingredient id."""
+        rows = self.db.connection.execute("SELECT * FROM reorder_override").fetchall()
+        return {
+            r["ingredient_id"]: ReorderOverride(
+                r["ingredient_id"], r["quantity"], r["unit_cost_cents"], bool(r["use_backup"])
+            )
+            for r in rows
+        }
+
+    def save(self, o: ReorderOverride) -> None:
+        """Insert or replace the override for one ingredient."""
+        with self.db.transaction() as c:
+            c.execute("DELETE FROM reorder_override WHERE ingredient_id = ?", (o.ingredient_id,))
+            c.execute(
+                "INSERT INTO reorder_override (ingredient_id, quantity, "
+                "unit_cost_cents, use_backup) VALUES (?, ?, ?, ?)",
+                (o.ingredient_id, o.quantity, o.unit_cost_cents, 1 if o.use_backup else 0),
+            )
+
+    def delete(self, ingredient_id: int) -> None:
+        """Forget the override for one ingredient; joins caller's transaction."""
+        with self.db.transaction() as c:
+            c.execute("DELETE FROM reorder_override WHERE ingredient_id = ?", (ingredient_id,))
+
+    def delete_all(self) -> int:
+        """Forget every override; returns how many there were."""
+        with self.db.transaction() as c:
+            return c.execute("DELETE FROM reorder_override").rowcount
+
+
+# Children before parents, so no foreign key is ever left pointing at nothing.
+_ERASE_ORDER = (
+    "reorder_override", "shift", "staff", "stock_transaction",
+    "ingredient", "supplier", "monthly_budget",
+)
+
+
+def erase_all_data(db: Database) -> None:
+    """Delete every ingredient, supplier, delivery, staff member and shift.
+
+    Categories stay (they are the app's built-in groups), and so does the
+    schema, so StockPot keeps working afterwards with an empty slate.
+    """
+    with db.transaction() as c:
+        for table in _ERASE_ORDER:
+            c.execute(f"DELETE FROM {table}")  # table names come from the list above
