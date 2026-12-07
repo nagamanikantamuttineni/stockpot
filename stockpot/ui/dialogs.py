@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from datetime import date, datetime
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Callable, Optional
 
 from stockpot.errors import StockPotError, ValidationError
@@ -47,6 +47,10 @@ class _Dialog(tk.Toplevel):
         self._row += 1
         return widget
 
+    def confirm(self, question: str) -> bool:
+        """Ask a yes/no question on top of this dialog."""
+        return messagebox.askyesno(self.title(), question, parent=self)
+
     def show(self) -> None:
         """Make the dialog modal."""
         self.update_idletasks()
@@ -55,7 +59,8 @@ class _Dialog(tk.Toplevel):
 
     def _submit(self) -> None:
         try:
-            self.apply()
+            if self.apply() is False:  # the user said "No" to a check; let them fix it
+                return
         except StockPotError as exc:
             self.error.config(text=str(exc))
             return
@@ -87,11 +92,17 @@ class IngredientDialog(_Dialog):
         self.reorder = tk.StringVar(value=f"{i.reorder_level:g}" if i else "0")
         self.par = tk.StringVar(value=f"{i.par_level:g}" if i else "0")
         self.cost = tk.StringVar(
-            value=f"{i.unit_cost_cents / 100:.2f}" if i else "0.00"
+            value=f"{i.unit_cost_cents / 100:.2f}" if i else ""
         )
         first = self.add_field("Name", ttk.Entry(self.form, textvariable=self.name, width=30))
         self.add_field("Category", ttk.Combobox(self.form, textvariable=self.cat, values=list(self.cats), state="readonly"))
         self.add_field("Unit", ttk.Combobox(self.form, textvariable=self.unit, values=UNITS, state="readonly"))
+        ttk.Label(
+            self.form, text="Pick the unit you count on the shelf and pay for, "
+                            "e.g. bottle or case for drinks.",
+            style="Muted.TLabel", wraplength=300,
+        ).grid(row=self._row, column=0, columnspan=2, sticky="w", pady=(0, 4))  # fmt: skip
+        self._row += 1
         self.add_field("Supplier", ttk.Combobox(self.form, textvariable=self.sup, values=list(self.sups)))
         self.add_field("Supplier phone", ttk.Entry(self.form, textvariable=self.sup_phone))
         self.add_field("Supplier email", ttk.Entry(self.form, textvariable=self.sup_email))
@@ -129,8 +140,15 @@ class IngredientDialog(_Dialog):
                 self.sup_email.set(s.email or "")
                 return
 
-    def apply(self) -> None:
+    def apply(self) -> Optional[bool]:
+        if not self.cost.get().strip():
+            raise ValidationError("Enter a unit cost, so spending adds up correctly.")
         cents = to_cents(self.cost.get(), "Unit cost")
+        if cents == 0 and not self.confirm(
+            "The unit cost is $0.00, so this item will count as free in Expenses "
+            "and on the Reorder tab. Save it anyway?"
+        ):
+            return False
         backup_name = self.backup.get().strip()
         if backup_name == NO_BACKUP:
             backup_name = ""
@@ -214,20 +232,29 @@ class MovementDialog(_Dialog):
         self.add_field("Note", ttk.Entry(self.form, textvariable=self.note, width=30))
         first.focus_set()
 
-    def apply(self) -> None:
+    def apply(self) -> Optional[bool]:
         try:
             when = datetime.strptime(self.when.get().strip(), "%Y-%m-%d").date()
         except ValueError:
             raise ValidationError("Date must look like YYYY-MM-DD.") from None
         iid, note = self.ing.ingredient_id, self.note.get()
         if self.kind == "RECEIVE":
+            cents = to_cents(self.cost.get(), "Unit cost")
+            if cents == 0 and not self.confirm(
+                "The unit cost is $0.00, so this delivery will count as free in "
+                "Expenses. Save it anyway?"
+            ):
+                return False
             self.inv.receive_stock(
-                iid, self.qty.get(), to_cents(self.cost.get(), "Unit cost"), when, note,
+                iid, self.qty.get(), cents, when, note,
                 from_backup=self.from_backup,
             )  # fmt: skip
         elif self.kind == "ADJUST":
             self.inv.adjust_count(iid, self.qty.get(), when, note)
         else:
+            warning = self.inv.unusual_amount_warning(iid, self.kind, self.qty.get())
+            if warning and not self.confirm(warning):
+                return False
             self.inv.record_usage(iid, self.qty.get(), self.kind, when, note)
 
 

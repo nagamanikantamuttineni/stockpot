@@ -45,6 +45,24 @@ def _check_date(d: date, field: str = "Date") -> str:
     return d.isoformat()
 
 
+def tidy_name(name: str) -> str:
+    """Trim a name and capitalise its first letter if it was typed all lowercase.
+
+    "milk" becomes "Milk" so it sorts and reads like the rest of the list.
+    Names with capitals the user chose ("iced tea MIX", "7Up") are left alone.
+    """
+    name = " ".join((name or "").split())
+    if name.islower():
+        name = name[0].upper() + name[1:]
+    return name
+
+
+# How many times bigger than usual an amount must be before StockPot asks
+# "is that right?", and how many past entries it needs to know what usual is.
+UNUSUAL_FACTOR = 3
+UNUSUAL_MIN_HISTORY = 3
+
+
 class InventoryService:
     """All ingredient and stock-movement business rules."""
 
@@ -66,7 +84,7 @@ class InventoryService:
         par_level,
         unit_cost_cents: int,
     ) -> tuple[str, float, float]:
-        name = (name or "").strip()
+        name = tidy_name(name)
         if not 1 <= len(name) <= 80:
             raise ValidationError("Name must be 1-80 characters.")
         if unit not in UNITS:
@@ -386,6 +404,36 @@ class InventoryService:
             key=lambda l: (l.supplier == "Unassigned", l.supplier.lower(), l.ingredient.lower())
         )
         return lines
+
+    def unusual_amount_warning(
+        self, ingredient_id: int, txn_type: str, quantity
+    ) -> Optional[str]:
+        """A short question if this use or waste is far above the usual amount.
+
+        Catches typing slips such as 25 instead of 2.5. Returns None when the
+        amount looks normal or there isn't enough history to judge.
+        """
+        if txn_type not in ("USE", "WASTE"):
+            return None
+        try:
+            qty = float(quantity)
+        except (TypeError, ValueError):
+            return None
+        past = sorted(
+            abs(t.quantity) for t in self.transactions.list(ingredient_id, txn_type)
+        )
+        if len(past) < UNUSUAL_MIN_HISTORY:
+            return None
+        mid = len(past) // 2
+        usual = past[mid] if len(past) % 2 else (past[mid - 1] + past[mid]) / 2
+        if usual <= 0 or qty < usual * UNUSUAL_FACTOR:
+            return None
+        ing = self.ingredients.get(ingredient_id)
+        verb = "used" if txn_type == "USE" else "thrown out"
+        return (
+            f"{qty:g} {ing.unit} of {ing.name} is much more than usual "
+            f"(normally about {usual:g} {ing.unit} {verb} at a time). Is that right?"
+        )
 
     def history(
         self,
